@@ -66,26 +66,26 @@ export function isGlucoseDiagnosticKey(key) {
   return GLUCOSE_KEYS.has(normalizedKey(key));
 }
 
+export function endpointCategory(value) {
+  if (typeof value !== "string" || value.length === 0) return "not-configured";
+  try {
+    const parsed = new URL(value);
+    if (!["http:", "https:"].includes(parsed.protocol)) return "invalid";
+    const host = parsed.hostname.toLowerCase().replace(/\.$/, "");
+    const local = host === "localhost" || host.endsWith(".localhost") || /^127\./.test(host) || host === "[::1]" ||
+      host.endsWith(".local") || host.endsWith(".lan") || /^10\./.test(host) || /^192\.168\./.test(host) ||
+      /^172\.(?:1[6-9]|2\d|3[01])\./.test(host) || /^169\.254\./.test(host) || /^\[?f[cd][0-9a-f]{2}:/i.test(host) ||
+      /^\[?fe[89ab][0-9a-f]:/i.test(host);
+    return `${local ? "local-network" : "internet"}-${parsed.protocol.replace(":", "")}`;
+  } catch {
+    return "invalid";
+  }
+}
+
 function sanitizeUrl(rawUrl) {
   const trailing = rawUrl.match(/[),.;!?]+$/)?.[0] ?? "";
-  const candidate = trailing ? rawUrl.slice(0, -trailing.length) : rawUrl;
-  try {
-    const parsed = new URL(candidate);
-    parsed.username = "";
-    parsed.password = "";
-    if (parsed.search) parsed.search = "?redacted";
-    parsed.pathname = parsed.pathname.replace(
-      /\/(token|secret|password|senha|api[-_]?key|api[-_]?secret)(?:\/|=)[^/]+/gi,
-      (_match, label) => `/${label}/${REDACTED}`,
-    );
-    parsed.hash = "";
-    return `${parsed.toString()}${trailing}`;
-  } catch {
-    return rawUrl.replace(
-      /^(https?:\/\/)[^/@\s]+(?::[^/@\s]*)?@/i,
-      `$1${REDACTED}@`,
-    );
-  }
+  const candidate = rawUrl.slice(0, rawUrl.length - trailing.length);
+  return `[${endpointCategory(candidate)}]${trailing}`;
 }
 
 function sanitizeLegacyJsonLine(line, includeGlucose) {

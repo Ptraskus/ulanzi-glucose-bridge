@@ -1,4 +1,4 @@
-import { isGlucoseDisplayState } from "./reading.mjs";
+import { isGlucoseDisplayState, nonNumericDisplay } from "./reading.mjs";
 
 function isoTimestamp(value) {
   if (!value) return null;
@@ -111,8 +111,6 @@ export function runtimeStatus(state, reading, health, now = new Date()) {
     now = health;
     health = null;
   }
-  const available = isGlucoseDisplayState(state);
-  const replaceSensor = state.kind === "replace-sensor";
   const defaults = createRuntimeHealth({ startedAt: now });
   const safeHealth = {
     bridge: { ...defaults.bridge, ...health?.bridge },
@@ -127,9 +125,14 @@ export function runtimeStatus(state, reading, health, now = new Date()) {
   const sensorEndsAt = isoTimestamp(state.sensorEndsAt);
   const sensorEndsAtMs = sensorEndsAt ? new Date(sensorEndsAt).getTime() : Number.NaN;
   const sensorEnded = Number.isFinite(sensorEndsAtMs) && sensorEndsAtMs <= now.getTime();
+  if (isGlucoseDisplayState(state) && state.expiresAtMs <= now.getTime()) {
+    state = { ...state, ...nonNumericDisplay(sensorEnded, state.language ?? "en", state.colors ?? {}) };
+  }
+  const available = isGlucoseDisplayState(state);
+  const replaceSensor = state.kind === "replace-sensor";
   const expiresAt =
     available && Number.isFinite(state.lifetimeMs)
-      ? new Date(now.getTime() + state.lifetimeMs).toISOString()
+      ? new Date(state.expiresAtMs ?? now.getTime() + state.lifetimeMs).toISOString()
       : null;
   return {
     version: 2,

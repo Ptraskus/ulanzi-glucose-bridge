@@ -138,6 +138,42 @@ test("estado ainda nao configurado aparece como chamada principal funcional", ()
   assert.equal(result.setupStarted, 1);
 });
 
+test("the panel hides an expired reading independently of the next bridge update", () => {
+  const output = runPowerShell(`
+    $ErrorActionPreference = 'Stop'
+    . ${psQuote(join(projectRoot, "scripts", "ui-theme.ps1"))}
+    . ${psQuote(join(projectRoot, "scripts", "painel-ui.ps1"))}
+    function Get-PanelLabelText($control) {
+      if ($control -is [Windows.Forms.Label]) { $control.Text }
+      foreach ($child in $control.Controls) { Get-PanelLabelText $child }
+    }
+    function Start-UlanziConfigEditorOperation { throw 'Configuration is not needed for this test' }
+    $script:sample = @{
+      version = 2; kind = 'in-range'; status = 'active'; healthStatus = 'active'; text = '123 -'
+      reading = @{ timestamp = [DateTime]::UtcNow.ToString('o'); expiresAt = [DateTime]::UtcNow.AddMinutes(5).ToString('o') }
+    }
+    $noop = { param($owner) }
+    $controller = New-UlanziControlPanel -ProjectRoot ${psQuote(projectRoot)} -EnvPath ${psQuote(join(projectRoot, "nonexistent-test.env"))} -ReadStatus { $script:sample } -BridgeHealth { @{ Responsive = $true } } -OpenSettings $noop -OpenVolume $noop -RequestSoundTest $noop -OpenDiagnostics $noop -OpenMaintenance $noop -OpenNightscout $noop -OpenFolder $noop -RestartBridge $noop -ToggleWidget $noop -GetWidgetVisible { $false }
+    try {
+      & $controller.Refresh
+      $fresh = @(Get-PanelLabelText $controller.Form)
+      $script:sample.reading.expiresAt = [DateTime]::UtcNow.AddSeconds(-1).ToString('o')
+      & $controller.Refresh
+      $expired = @(Get-PanelLabelText $controller.Form)
+      $script:sample.version = 1
+      $script:sample.expiresAt = $script:sample.reading.expiresAt
+      & $controller.Refresh
+      $legacy = @(Get-PanelLabelText $controller.Form)
+      @{
+        freshVisible = ($fresh -contains '123 - mg/dL')
+        expiredHidden = ($expired -notcontains '123 - mg/dL' -and $expired -contains 'SEM DADO')
+        legacyHidden = ($legacy -notcontains '123 -' -and $legacy -contains 'SEM DADO')
+      } | ConvertTo-Json -Compress
+    } finally { & $controller.Dispose }
+  `);
+  assert.deepEqual(JSON.parse(output), { freshVisible: true, expiredHidden: true, legacyHidden: true });
+});
+
 test("painel e modeless, singleton e devolve um controller completo", () => {
   const showPanel = sourceBetween(trayScript, "function Show-UlanziControlPanel {", "$testSoundItem.add_Click({");
   const existingControllerCheck = showPanel.indexOf("if ($null -ne $script:controlPanelController)");

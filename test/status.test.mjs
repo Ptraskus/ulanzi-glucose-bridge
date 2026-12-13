@@ -2,6 +2,37 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { runtimeStatus } from "../src/index.mjs";
 import { createRuntimeHealth } from "../src/runtime-status.mjs";
+import { buildDisplayState } from "../src/reading.mjs";
+
+test("publishing the same display state never moves the reading or sensor expiry", () => {
+  const observedAt = new Date("2026-02-15T12:14:00Z");
+  const reading = { valueMgDl: 120, trend: "flat", timestamp: new Date("2026-02-15T12:00:00Z") };
+  const config = {
+    staleAfterMinutes: 15, sensor: { lifetimeDays: 1 }, language: "en",
+    colors: { unavailable: "#f00", sensorEnded: "#a00" },
+  };
+  for (const [session, expectedExpiry] of [
+    [null, "2026-02-15T12:15:00.000Z"],
+    [{ startedAt: new Date("2026-02-14T12:14:00.100Z") }, "2026-02-15T12:14:00.100Z"],
+  ]) {
+    const state = buildDisplayState(reading, config, observedAt, session);
+    for (const publishedAt of [observedAt, new Date(Date.parse(expectedExpiry) - 1)]) {
+      const status = runtimeStatus(state, reading, null, publishedAt);
+      assert.equal(status.expiresAt, expectedExpiry);
+      assert.equal(status.reading.expiresAt, expectedExpiry);
+    }
+    const expired = runtimeStatus(state, reading, null, new Date(expectedExpiry));
+    assert.equal(expired.status, session ? "replace-sensor" : "unavailable");
+    assert.equal(expired.kind, expired.status);
+    assert.equal(expired.healthStatus, session ? "action-required" : "unavailable");
+    assert.equal(expired.text, session ? "CHANGE" : "NO DATA");
+    assert.equal(expired.textColor, session ? config.colors.sensorEnded : config.colors.unavailable);
+    assert.equal(expired.reading.timestamp, reading.timestamp.toISOString());
+    assert.equal(expired.readingTimestamp, null);
+    assert.equal(expired.trend, null);
+    assert.equal(expired.expiresAt, null);
+  }
+});
 
 test("status v2 separa fonte, leitura, TC001 e som confirmado", () => {
   const now = new Date("2026-08-20T22:00:00.000Z");

@@ -12,7 +12,7 @@ function config(awtrix = {}) {
     displayDurationSeconds: 10,
     awtrix: {
       host: "http://bedroom-clock.local", api: "auto", appName: "glucose",
-      username: "test-user", password: "TEST_ONLY_PASSWORD", activateOnUpdate: true,
+      username: "", password: "", activateOnUpdate: true,
       ...awtrix,
     },
   };
@@ -152,6 +152,27 @@ test("authentication errors never trigger automatic discovery", async () => {
   await assert.rejects(client.prepareConnection(), { code: "AWTRIX_UNAUTHORIZED" });
   assert.equal(discoveries, 0);
   assert.equal(client.host, "http://bedroom-clock.local");
+});
+
+test("authenticated recovery retries only the configured host and resumes after DNS recovers", async () => {
+  const currentConfig = config({ username: "example-user", password: "TEST_ONLY_PASSWORD" });
+  let discoveries = 0;
+  const client = new AwtrixClient(currentConfig, {
+    discoverHost: async () => { discoveries += 1; return null; },
+  });
+  let online = false;
+  globalThis.fetch = async (url, options) => {
+    assert.equal(url.origin, currentConfig.awtrix.host);
+    assert.ok(options.headers.has("authorization"));
+    if (!online) throw networkFailure();
+    return response({});
+  };
+  await assert.rejects(client.prepareConnection(), { code: "HTTP_NETWORK" });
+  assert.equal(discoveries, 0);
+  assert.equal(client.host, currentConfig.awtrix.host);
+  online = true;
+  assert.equal(await client.prepareConnection(), "ng");
+  assert.equal(await client.push(state), "ng");
 });
 
 test("an already cancelled request never triggers automatic discovery", async () => {

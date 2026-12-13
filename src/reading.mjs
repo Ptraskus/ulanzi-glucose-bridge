@@ -108,7 +108,8 @@ export function normalizeReading(input, source = "unknown") {
 }
 
 export function readingAgeMs(reading, now = new Date()) {
-  return Math.max(0, now.getTime() - reading.timestamp.getTime());
+  const timestampMs = Math.min(reading.timestamp.getTime(), reading.firstReceivedAtMs ?? Infinity);
+  return Math.max(0, now.getTime() - timestampMs);
 }
 
 function displayValue(valueMgDl, units) {
@@ -139,16 +140,28 @@ function sensorTiming(sensorSession, config, now) {
   };
 }
 
-function replacementState(reading, timing, config, now) {
+export function nonNumericDisplay(sensorEnded, language, colors) {
+  return sensorEnded
+    ? {
+        kind: "replace-sensor",
+        text: tr("CHANGE", "TROCAR", [], language),
+        textColor: colors.sensorEnded ?? colors.unavailable,
+      }
+    : {
+        kind: "unavailable",
+        text: tr("NO DATA", "SEM DADO", [], language),
+        textColor: colors.unavailable,
+      };
+}
+
+function replacementState(reading, timing, config, now, readingLifetimeMs = null) {
   return {
-    kind: "replace-sensor",
-    text: tr("CHANGE", "TROCAR", [], config.language ?? "en"),
+    ...nonNumericDisplay(true, config.language ?? "en", config.colors),
     displayUnits: config.displayUnits,
     language: config.language ?? "en",
-    textColor: config.colors.sensorEnded ?? config.colors.unavailable,
     trend: null,
     lifetimeMs: Math.max(config.pollIntervalSeconds * 3_000, 20 * 60_000),
-    readingLifetimeMs: null,
+    readingLifetimeMs,
     ageMs: reading ? readingAgeMs(reading, now) : null,
     sensorStartedAt: timing.startedAt,
     sensorEndsAt: timing.endsAt,
@@ -163,11 +176,9 @@ export function buildDisplayState(reading, config, now = new Date(), sensorSessi
   if (!reading || tooFarInFuture || readingAgeMs(reading, now) >= staleAfterMs) {
     if (timing?.remainingMs <= 0) return replacementState(reading, timing, config, now);
     return {
-      kind: "unavailable",
-      text: tr("NO DATA", "SEM DADO", [], config.language ?? "en"),
+      ...nonNumericDisplay(false, config.language ?? "en", config.colors),
       displayUnits: config.displayUnits,
       language: config.language ?? "en",
-      textColor: config.colors.unavailable,
       // Keep the explicit no-data state visible through the maximum 15-minute
       // source backoff plus network jitter. It still disappears if the bridge dies.
       lifetimeMs: Math.max(config.pollIntervalSeconds * 3_000, 20 * 60_000),
@@ -184,8 +195,10 @@ export function buildDisplayState(reading, config, now = new Date(), sensorSessi
   // must never override the locally configured numeric display thresholds.
   const isLow = reading.valueMgDl < config.lowThresholdMgDl;
   const isHigh = reading.valueMgDl > config.highThresholdMgDl;
+  const remainingMs = staleAfterMs - ageMs;
+  const readingLifetimeMs = Math.max(1_000, remainingMs);
   if (timing?.remainingMs <= 0 && !isLow && !isHigh) {
-    return replacementState(reading, timing, config, now);
+    return replacementState(reading, timing, config, now, readingLifetimeMs);
   }
   const kind = isLow ? "low" : isHigh ? "high" : "in-range";
   const textColor = isLow
@@ -193,11 +206,10 @@ export function buildDisplayState(reading, config, now = new Date(), sensorSessi
     : isHigh
       ? config.colors.high
       : config.colors.inRange;
-  const readingLifetimeMs = Math.max(1_000, staleAfterMs - ageMs);
-  const lifetimeMs =
+  const displayRemainingMs =
     !isLow && !isHigh && timing?.remainingMs > 0
-      ? Math.min(readingLifetimeMs, Math.max(1_000, timing.remainingMs))
-      : readingLifetimeMs;
+      ? Math.min(remainingMs, timing.remainingMs)
+      : remainingMs;
   return {
     kind,
     text: `${displayValue(reading.valueMgDl, config.displayUnits)} ${TREND_SYMBOLS[reading.trend]}`,
@@ -205,7 +217,9 @@ export function buildDisplayState(reading, config, now = new Date(), sensorSessi
     language: config.language ?? "en",
     trend: reading.trend,
     textColor,
-    lifetimeMs,
+    colors: config.colors,
+    lifetimeMs: Math.max(1_000, displayRemainingMs),
+    expiresAtMs: now.getTime() + displayRemainingMs,
     readingLifetimeMs,
     ageMs,
     sensorStartedAt: timing?.startedAt ?? null,

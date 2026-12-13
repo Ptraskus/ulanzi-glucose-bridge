@@ -3,7 +3,7 @@ import { open, mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/prom
 import { arch, platform, release } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { sanitizeDiagnosticText, sanitizeDiagnosticValue } from "./diagnostic-sanitizer.mjs";
+import { endpointCategory, sanitizeDiagnosticText, sanitizeDiagnosticValue } from "./diagnostic-sanitizer.mjs";
 import { DEFAULT_LOG_MAX_FILES, defaultLogPath } from "./logger.mjs";
 
 export const SUPPORT_REPORT_VERSION = 1;
@@ -27,21 +27,6 @@ function pickDefined(object, keys) {
     if (value !== undefined) result[key] = sanitizeDiagnosticValue(value, { includeGlucose: true });
   }
   return result;
-}
-
-function endpointCategory(value) {
-  if (typeof value !== "string" || value.length === 0) return "not-configured";
-  try {
-    const parsed = new URL(value);
-    const host = parsed.hostname.toLowerCase();
-    const local = host === "localhost" || host === "127.0.0.1" || host === "::1" || host === "[::1]" ||
-      host.endsWith(".local") || host.endsWith(".lan") || /^10\./.test(host) || /^192\.168\./.test(host) ||
-      /^172\.(?:1[6-9]|2\d|3[01])\./.test(host) || /^169\.254\./.test(host) || /^\[?f[cd][0-9a-f]{2}:/i.test(host) ||
-      /^\[?fe[89ab][0-9a-f]:/i.test(host);
-    return `${local ? "local-network" : "internet"}-${parsed.protocol.replace(":", "")}`;
-  } catch {
-    return "invalid";
-  }
 }
 
 export function sanitizeConfigForSupport(config = {}) {
@@ -142,11 +127,28 @@ async function readTailUtf8(path, maximumBytes) {
     const details = await file.stat();
     const length = Math.min(details.size, maximumBytes);
     const start = Math.max(0, details.size - length);
-    const buffer = Buffer.alloc(length);
-    if (length > 0) await file.read(buffer, 0, length, start);
+    // One byte of lookbehind distinguishes a complete first line from the
+    // middle of a URL/credential that no longer has its identifying prefix.
+    const lookbehind = start > 0 ? 1 : 0;
+    const buffer = Buffer.alloc(length + lookbehind);
+    let totalRead = 0;
+    while (totalRead < buffer.length) {
+      const { bytesRead } = await file.read(buffer, totalRead, buffer.length - totalRead, start - lookbehind + totalRead);
+      if (bytesRead === 0) break;
+      totalRead += bytesRead;
+    }
+    let content = buffer.toString("utf8", lookbehind, totalRead);
+    if (lookbehind && buffer[0] === 0x0d) {
+      // The budget may start on the LF half of CRLF, or just after a lone CR.
+      content = content.replace(/^\n/, "");
+    } else if (lookbehind && buffer[0] !== 0x0a) {
+      content = content.replace(/^[^\r\n]*(?:\r\n|[\r\n]|$)/, "");
+    }
     return {
-      content: buffer.toString("utf8"),
-      truncated: details.size > length,
+      content,
+      truncated: start > 0,
+      // Charge the whole selected tail, including the discarded fragment.
+      selectedBytes: Math.max(0, totalRead - lookbehind),
     };
   } finally {
     await file.close();
@@ -175,7 +177,7 @@ export async function collectSanitizedLogs(logPath, {
         allowMultiline: true,
         maxLength: Math.max(16_384, remaining * 2),
       });
-      remaining -= Math.min(remaining, Buffer.byteLength(tail.content, "utf8"));
+      remaining -= tail.selectedBytes;
       logs.push({
         name: sanitizeDiagnosticText(basename(path), { includeGlucose: true }),
         truncated: tail.truncated,

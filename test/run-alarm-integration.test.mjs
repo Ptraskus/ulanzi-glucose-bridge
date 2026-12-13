@@ -6,6 +6,18 @@ import test from "node:test";
 import { run } from "../src/index.mjs";
 
 const originalFetch = globalThis.fetch;
+const originalCwd = process.cwd();
+let isolatedRoot;
+
+test.before(async () => {
+  isolatedRoot = await mkdtemp(join(tmpdir(), "ulanzi-alarm-runtime-"));
+  process.chdir(isolatedRoot);
+});
+
+test.after(async () => {
+  process.chdir(originalCwd);
+  if (isolatedRoot) await rm(isolatedRoot, { recursive: true, force: true });
+});
 
 async function runScenario(valueMgDl, options = {}) {
   const ownsTemporaryDirectory = !options.temporaryDirectory;
@@ -14,8 +26,13 @@ async function runScenario(valueMgDl, options = {}) {
   const statusPath = join(temporaryDirectory, "status.json");
   const alarmStatePath = join(temporaryDirectory, "alarm-state.json");
   const calls = [];
+  const source = options.expiredSensor ? "nightscout" : "mock";
   const overrides = {
-    GLUCOSE_SOURCE: "mock",
+    GLUCOSE_SOURCE: source,
+    NIGHTSCOUT_URL: "https://nightscout.test",
+    NIGHTSCOUT_TOKEN: "",
+    NIGHTSCOUT_API_SECRET: "",
+    SENSOR_LIFETIME_DAYS: options.expiredSensor ? "1" : "0",
     AWTRIX_HOST: "http://clock.test",
     AWTRIX_API: "ng",
     AWTRIX_APP_NAME: "glicemia",
@@ -57,13 +74,28 @@ async function runScenario(valueMgDl, options = {}) {
   };
   const previous = Object.fromEntries(Object.keys(overrides).map((key) => [key, process.env[key]]));
   Object.assign(process.env, overrides);
-  globalThis.fetch = async (url, options = {}) => {
-    calls.push({ url: String(url), options });
+  globalThis.fetch = async (url, requestOptions = {}) => {
+    if (url.hostname === "nightscout.test") {
+      if (url.pathname.endsWith("/treatments.json")) {
+        const eventType = url.searchParams.get("find[eventType]");
+        return Response.json(eventType === "Sensor Start" ? [{
+          eventType, created_at: new Date(Date.now() - 2 * 86_400_000).toISOString(),
+        }] : []);
+      }
+      if (url.pathname.endsWith("/entries/sgv.json")) {
+        return Response.json([{
+          sgv: valueMgDl, direction: options.trend ?? "Flat",
+          date: Date.now() - (options.ageMinutes ?? 0) * 60_000,
+        }]);
+      }
+      throw new Error("Unexpected Nightscout request");
+    }
+    calls.push({ url: String(url), options: requestOptions });
     return new Response("OK", { status: 200 });
   };
 
   try {
-    const exitCode = await run(["--source=mock", "--once"]);
+    const exitCode = await run(["--source=" + source, "--once"]);
     return {
       exitCode,
       calls,
@@ -144,6 +176,60 @@ test("ciclo usa limite sonoro mesmo quando a cor do visor ainda esta na faixa", 
     ["/api/v1/apps/pushed/glicemia", "/api/v1/audio/play"],
   );
   assert.equal(result.status.sound.lastKind, "high");
+});
+
+test("the replacement display does not silence fresh threshold or trend alarms or alarm on stale data", async () => {
+  for (const [value, trend, ageMinutes, expectedAlarm] of [
+    [190, "Flat", 0, "high"],
+    [110, "SingleUp", 0, "up"],
+    [190, "Flat", 15, null],
+    [190, "Flat", 14.95, null],
+  ]) {
+    const result = await runScenario(value, {
+      expiredSensor: true, visualHigh: 250, alarmHigh: 180, trend, ageMinutes,
+    });
+    assert.equal(result.exitCode, 0);
+    assert.equal(result.status.kind, "replace-sensor");
+    assert.equal(result.status.sound.lastKind, expectedAlarm);
+    assert.equal(result.calls.some(({ url }) => url.endsWith("/api/v1/audio/play")), Boolean(expectedAlarm));
+  }
+});
+
+test("polling a repeated, slightly future sample cannot renew its original lifetime", async (t) => {
+  const start = Date.parse("2026-02-15T12:00:00Z");
+  const stamp = start + 3 * 60_000;
+  const lifetimes = [];
+  t.mock.timers.enable({ apis: ["Date"], now: start });
+  const schedule = globalThis.setTimeout;
+  t.mock.method(globalThis, "setTimeout", (callback, ms, ...args) => {
+    t.mock.timers.tick(ms);
+    return schedule(callback, 0, ...args);
+  });
+  const overrides = {
+    GLUCOSE_SOURCE: "json", JSON_SOURCE_URL: "https://source.test/reading", JSON_SOURCE_TOKEN: "",
+    AWTRIX_HOST: "http://clock.test", AWTRIX_API: "ng", AWTRIX_ACTIVATE_ON_UPDATE: "false",
+    AWTRIX_USERNAME: "", AWTRIX_PASSWORD: "", POLL_INTERVAL_SECONDS: "60",
+    STALE_AFTER_MINUTES: "2", REQUEST_TIMEOUT_SECONDS: "2", GLUCOSE_ALARM_ENABLED: "false",
+    ULANZI_STATUS_FILE: "", ULANZI_STOP_FILE: "", ULANZI_COMMAND_FILE: "", LOG_LEVEL: "error",
+  };
+  const previous = Object.fromEntries(Object.keys(overrides).map((key) => [key, process.env[key]]));
+  Object.assign(process.env, overrides);
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    if (url.hostname === "source.test") return Response.json({ valueMgDl: 120, trend: "flat", timestamp: stamp });
+    const payload = JSON.parse(options.body);
+    lifetimes.push(payload.lifetimeMs);
+    if (lifetimes.length === 2) process.emit("SIGTERM");
+    return new Response("OK");
+  });
+  try {
+    assert.equal(await run(["--source=json"]), 0);
+    assert.deepEqual(lifetimes, [120_000, 60_000]);
+  } finally {
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
 });
 
 test("dois ciclos com reinicio real restauram o estado e nao duplicam alarme alto", async () => {

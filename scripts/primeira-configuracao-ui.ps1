@@ -128,6 +128,32 @@ function Get-UlanziBasicHeader {
     return @{ Authorization = "Basic $encoded" }
 }
 
+function Assert-UlanziSourceResponse {
+    param(
+        [Parameter(Mandatory = $true)][ValidateSet("nightscout", "json")][string]$Source,
+        [Parameter(Mandatory = $true)][AllowEmptyString()][string]$Body
+    )
+
+    $projectRoot = Split-Path -Parent $PSScriptRoot
+    $validator = Join-Path $projectRoot "src\validate-source-response.mjs"
+    $node = Join-Path $projectRoot "runtime\node\node.exe"
+    if (-not (Test-Path -LiteralPath $node -PathType Leaf)) {
+        $node = (Get-Command node.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+    }
+    # Windows PowerShell defaults to ASCII for native stdin. Preserve the raw
+    # JSON as UTF-8 and keep it off disk and out of the process command line.
+    $OutputEncoding = [Text.UTF8Encoding]::new($false)
+    $Body | & $node $validator $Source
+    if ($LASTEXITCODE -eq 0) { return }
+    if ($Source -eq "nightscout") {
+        if ($LASTEXITCODE -eq 2) {
+            throw (Get-UlanziText -Key 'O Nightscout conectou, mas nao retornou uma leitura de glicemia.')
+        }
+        throw (Get-UlanziText -Key 'O Nightscout respondeu em um formato inesperado.')
+    }
+    throw (Get-UlanziText -Key 'A fonte JSON respondeu em um formato inesperado.')
+}
+
 function Test-UlanziNightscoutConnection {
     param(
         [Parameter(Mandatory = $true)][string]$BaseUrl,
@@ -155,16 +181,7 @@ function Test-UlanziNightscoutConnection {
     }
     if ($response.StatusCode -in @(401, 403)) { throw (Get-UlanziText -Key 'O Nightscout recusou a credencial informada.') }
     if (-not $response.IsSuccess) { throw (Get-UlanziText -Key 'O Nightscout respondeu com erro HTTP {0}.' -Arguments @(($($response.StatusCode)))) }
-    try {
-        $entries = @($response.Body | ConvertFrom-Json)
-    } catch {
-        throw (Get-UlanziText -Key 'O Nightscout respondeu em um formato inesperado.')
-    }
-    $hasSgv = $entries.Count -ge 1 -and $null -ne $entries[0].PSObject.Properties["sgv"]
-    $hasGlucose = $entries.Count -ge 1 -and $null -ne $entries[0].PSObject.Properties["glucose"]
-    if ($entries.Count -lt 1 -or (-not $hasSgv -and -not $hasGlucose)) {
-        throw (Get-UlanziText -Key 'O Nightscout conectou, mas nao retornou uma leitura de glicemia.')
-    }
+    Assert-UlanziSourceResponse -Source "nightscout" -Body $response.Body
     return (Get-UlanziText -Key 'Nightscout conectado e leitura encontrada.')
 }
 
@@ -182,14 +199,7 @@ function Test-UlanziJsonConnection {
     if ($response.StatusCode -in @(301, 302, 307, 308)) { throw (Get-UlanziText -Key 'A fonte JSON redirecionou a conexao. Informe a URL final.') }
     if ($response.StatusCode -in @(401, 403)) { throw (Get-UlanziText -Key 'A fonte JSON recusou a credencial informada.') }
     if (-not $response.IsSuccess) { throw (Get-UlanziText -Key 'A fonte JSON respondeu com erro HTTP {0}.' -Arguments @(($($response.StatusCode)))) }
-    try { $reading = $response.Body | ConvertFrom-Json } catch { throw (Get-UlanziText -Key 'A fonte JSON respondeu em um formato inesperado.') }
-    if (
-        $null -eq $reading -or
-        $null -eq $reading.PSObject.Properties["valueMgDl"] -or
-        $null -eq $reading.PSObject.Properties["timestamp"]
-    ) {
-        throw (Get-UlanziText -Key 'A resposta JSON nao contem valueMgDl e timestamp.')
-    }
+    Assert-UlanziSourceResponse -Source "json" -Body $response.Body
     return (Get-UlanziText -Key 'Fonte JSON conectada e leitura encontrada.')
 }
 
@@ -398,7 +408,8 @@ function Show-UlanziFirstRunWizard {
     param(
         [switch]$HasExistingConfiguration,
         [ValidateSet("mgdl", "mmol")][string]$InitialDisplayUnits = "mgdl",
-        [ValidateRange(0, 365)][decimal]$InitialSensorLifetimeDays = 0
+        [ValidateRange(0, 365)][decimal]$InitialSensorLifetimeDays = 0,
+        [AllowNull()][object]$InitialSettings
     )
 
     [Windows.Forms.Application]::EnableVisualStyles()
@@ -760,6 +771,18 @@ function Show-UlanziFirstRunWizard {
     $alarmEnabledBox.Location = [Drawing.Point]::new(4, 282)
     $alarmEnabledBox.Size = [Drawing.Size]::new(420, 30)
     $alarmEnabledBox.Checked = $false
+    if ($null -ne $InitialSettings) {
+        foreach ($preference in @(
+            @{ Control = $lowBox; Value = $InitialSettings.LOW_THRESHOLD_MGDL },
+            @{ Control = $highBox; Value = $InitialSettings.HIGH_THRESHOLD_MGDL },
+            @{ Control = $staleBox; Value = $InitialSettings.STALE_AFTER_MINUTES }
+        )) {
+            $number = [decimal]$preference.Value
+            $preference.Control.DecimalPlaces = ([decimal]::GetBits($number)[3] -shr 16) -band 0xFF
+            $preference.Control.Value = $number
+        }
+        $alarmEnabledBox.Checked = $InitialSettings.GLUCOSE_ALARM_ENABLED
+    }
     $pages[5].Controls.Add($alarmEnabledBox)
     $pages[5].Controls.Add((New-UlanziWizardLabel -Text (Get-UlanziText -Key 'As regras sonoras pre-selecionadas so terao efeito depois de ativar esta opcao.') -X 28 -Y 316 -Width 640 -Height 34))
 
@@ -878,12 +901,14 @@ function Show-UlanziFirstRunWizard {
             (Get-UlanziText -Key 'Acesso ao TC001: {0}' -Arguments @(($awtrixCredential))),
             "",
             (Get-UlanziText -Key 'Unidade das leituras: {0}' -Arguments @(($($displayUnitsBox.SelectedItem)))),
-            (Get-UlanziText -Key 'Cor baixa no visor: {0} mg/dL' -Arguments @(($([int]$lowBox.Value)))),
-            (Get-UlanziText -Key 'Cor alta no visor: {0} mg/dL' -Arguments @(($([int]$highBox.Value)))),
-            (Get-UlanziText -Key 'Dado antigo: {0} minutos' -Arguments @(($([int]$staleBox.Value)))),
+            (Get-UlanziText -Key 'Cor baixa no visor: {0} mg/dL' -Arguments @($lowBox.Value)),
+            (Get-UlanziText -Key 'Cor alta no visor: {0} mg/dL' -Arguments @($highBox.Value)),
+            (Get-UlanziText -Key 'Dado antigo: {0} minutos' -Arguments @($staleBox.Value)),
             (Get-UlanziText -Key 'Duracao do sensor: {0}' -Arguments @(($sensorLifetimeDescription))),
-            (Get-UlanziText -Key 'Alarmes sonoros: {0}' -Arguments @(($alarmStatus))),
-            (Get-UlanziText -Key 'Setas de queda: para baixo ou diagonal abaixo de 90 mg/dL (quando os alarmes estiverem ativados)')
+            (Get-UlanziText -Key 'Alarmes sonoros: {0}' -Arguments @(($alarmStatus)))
+            if ($null -eq $InitialSettings) {
+                Get-UlanziText -Key 'Setas de queda: para baixo ou diagonal abaixo de 90 mg/dL (quando os alarmes estiverem ativados)'
+            }
         ) -join [Environment]::NewLine
         $alarmReviewWarning.Visible = -not $alarmEnabledBox.Checked
     }
@@ -1403,9 +1428,9 @@ try {
                 JsonSourceUrl = if ($source -eq "json") { $jsonUrlBox.Text.Trim() } else { "" }
                 JsonToken = if ($source -eq "json") { & $toSecureString $jsonTokenBox.Text } else { $null }
                 DisplayUnits = if ($displayUnitsBox.SelectedIndex -eq 1) { "mmol" } else { "mgdl" }
-                LowThreshold = [string][int]$lowBox.Value
-                HighThreshold = [string][int]$highBox.Value
-                StaleMinutes = [string][int]$staleBox.Value
+                LowThreshold = $lowBox.Value.ToString([Globalization.CultureInfo]::InvariantCulture)
+                HighThreshold = $highBox.Value.ToString([Globalization.CultureInfo]::InvariantCulture)
+                StaleMinutes = $staleBox.Value.ToString([Globalization.CultureInfo]::InvariantCulture)
                 SensorLifetimeDays = ([decimal]$sensorLifetimeDays).ToString([Globalization.CultureInfo]::InvariantCulture)
                 AlarmEnabled = $alarmEnabledBox.Checked.ToString().ToLowerInvariant()
                 UpSlightThreshold = "140"

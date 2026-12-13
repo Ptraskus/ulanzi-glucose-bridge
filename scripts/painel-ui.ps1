@@ -936,14 +936,18 @@ function New-UlanziControlPanel {
             try { $runtimeVersion = [int](Get-UlanziPanelProperty -Object $runtimeStatus -Name "version" -DefaultValue 1) } catch { $runtimeVersion = 1 }
             if ($runtimeVersion -lt 2) {
                 $legacyExpiresAt = ConvertTo-UlanziPanelDate (Get-UlanziPanelProperty -Object $runtimeStatus -Name "expiresAt")
+                $legacyStatus = [string](Get-UlanziPanelProperty -Object $runtimeStatus -Name "status" -DefaultValue "unavailable")
                 $legacyActive = (
-                    [string](Get-UlanziPanelProperty -Object $runtimeStatus -Name "status" -DefaultValue "unavailable") -eq "active" -and
+                    $legacyStatus -eq "active" -and
                     ($null -eq $legacyExpiresAt -or [DateTime]::UtcNow -lt $legacyExpiresAt)
                 )
                 $overallLabel.Text = if ($legacyActive) { (Get-UlanziText -Key 'Funcionando com status basico') } else { (Get-UlanziText -Key 'Sem leitura recente (status basico)') }
                 $overallLabel.Tag = if ($legacyActive) { "Warning" } else { "Error" }
                 & $state.SetCard $statusCards.application (Get-UlanziText -Key 'Status basico') (Get-UlanziText -Key 'Atualize o aplicativo para ver cada conexao separadamente.') "warning"
-                & $state.SetCard $statusCards.reading ([string](Get-UlanziPanelProperty -Object $runtimeStatus -Name "text" -DefaultValue (Get-UlanziText -Key 'SEM DADO'))) (Get-UlanziText -Key 'O status antigo nao informa todos os detalhes da leitura.') $(if ($legacyActive) { "ok" } else { "error" })
+                $legacyText = if ($legacyActive) {
+                    [string](Get-UlanziPanelProperty -Object $runtimeStatus -Name "text" -DefaultValue (Get-UlanziText -Key 'SEM DADO'))
+                } elseif ($legacyStatus -eq "replace-sensor") { (Get-UlanziText -Key 'TROCAR') } else { (Get-UlanziText -Key 'SEM DADO') }
+                & $state.SetCard $statusCards.reading $legacyText (Get-UlanziText -Key 'O status antigo nao informa todos os detalhes da leitura.') $(if ($legacyActive) { "ok" } else { "error" })
                 foreach ($key in @("source", "tc001", "alarms", "volume")) {
                     & $state.SetCard $statusCards[$key] (Get-UlanziText -Key 'Nao informado') (Get-UlanziText -Key 'Detalhe indisponivel no status basico.') "warning"
                 }
@@ -954,6 +958,21 @@ function New-UlanziControlPanel {
             }
 
             $overallState = [string](Get-UlanziPanelProperty -Object $runtimeStatus -Name "healthStatus" -DefaultValue "starting")
+            $kind = [string](Get-UlanziPanelProperty -Object $runtimeStatus -Name "kind" -DefaultValue "unavailable")
+            $reading = Get-UlanziPanelProperty -Object $runtimeStatus -Name "reading"
+            $expiry = Get-UlanziPanelProperty -Object $reading -Name "expiresAt" -DefaultValue (Get-UlanziPanelProperty -Object $runtimeStatus -Name "expiresAt")
+            $expiresAt = ConvertTo-UlanziPanelDate $expiry
+            if ($kind -in @("low", "in-range", "high") -and $null -ne $expiresAt -and [DateTime]::UtcNow -ge $expiresAt) {
+                $kind = "unavailable"
+                if ($overallState -in @("active", "starting")) { $overallState = "unavailable" }
+            }
+            $readingTimestamp = Get-UlanziPanelProperty -Object $reading -Name "timestamp"
+            $readingValue = if ($kind -eq "replace-sensor") { (Get-UlanziText -Key 'TROCAR') } elseif ($kind -eq "unavailable") { (Get-UlanziText -Key 'SEM DADO') } else { [string](Get-UlanziPanelProperty -Object $runtimeStatus -Name "text" -DefaultValue (Get-UlanziText -Key 'Leitura atual')) }
+            $readingLevel = if ($kind -eq "replace-sensor" -or $kind -eq "unavailable") { "error" } else { "ok" }
+            $readingUnits = if ([string](Get-UlanziPanelProperty -Object $runtimeStatus -Name "displayUnits" -DefaultValue "mgdl") -eq "mmol") { "mmol/L" } else { "mg/dL" }
+            if ($kind -notin @("replace-sensor", "unavailable")) { $readingValue = "$readingValue $readingUnits" }
+            & $state.SetCard $statusCards.reading $readingValue ((Get-UlanziText -Key 'Recebida ') + (Format-UlanziPanelAge $readingTimestamp) + ".") $readingLevel
+
             $overallLabel.Text = switch ($overallState) {
                 "active" { (Get-UlanziText -Key 'Tudo funcionando') }
                 "action-required" { (Get-UlanziText -Key 'Acao necessaria') }
@@ -983,15 +1002,6 @@ function New-UlanziControlPanel {
             }
             & $state.SetCard $statusCards.source $sourceValue $sourceDetail $sourceLevel
             & $state.SetCard $connectionSource $sourceValue $sourceDetail $sourceLevel
-
-            $kind = [string](Get-UlanziPanelProperty -Object $runtimeStatus -Name "kind" -DefaultValue "unavailable")
-            $reading = Get-UlanziPanelProperty -Object $runtimeStatus -Name "reading"
-            $readingTimestamp = Get-UlanziPanelProperty -Object $reading -Name "timestamp"
-            $readingValue = if ($kind -eq "replace-sensor") { (Get-UlanziText -Key 'TROCAR') } elseif ($kind -eq "unavailable") { (Get-UlanziText -Key 'SEM DADO') } else { [string](Get-UlanziPanelProperty -Object $runtimeStatus -Name "text" -DefaultValue (Get-UlanziText -Key 'Leitura atual')) }
-            $readingLevel = if ($kind -eq "replace-sensor" -or $kind -eq "unavailable") { "error" } else { "ok" }
-            $readingUnits = if ([string](Get-UlanziPanelProperty -Object $runtimeStatus -Name "displayUnits" -DefaultValue "mgdl") -eq "mmol") { "mmol/L" } else { "mg/dL" }
-            if ($kind -notin @("replace-sensor", "unavailable")) { $readingValue = "$readingValue $readingUnits" }
-            & $state.SetCard $statusCards.reading $readingValue ((Get-UlanziText -Key 'Recebida ') + (Format-UlanziPanelAge $readingTimestamp) + ".") $readingLevel
 
             $clock = Get-UlanziPanelProperty -Object $runtimeStatus -Name "clock"
             $clockState = [string](Get-UlanziPanelProperty -Object $clock -Name "state" -DefaultValue "unknown")

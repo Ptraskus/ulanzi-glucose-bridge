@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -118,4 +119,49 @@ test("painel e bandeja oferecem uma unica acao principal quando falta configurac
   assert.equal(postInstallActions.length, 1);
   assert.match(runSection, /Description: "\{cm:OpenApp\}"/);
   assert.doesNotMatch(runSection, /configurar-instalado\.vbs/);
+});
+
+test("tray retains a running wizard, and only validates/restarts after a saved setup", {
+  skip: process.platform !== "win32",
+}, () => {
+  const update = functionSource(trayScript, "Update-UlanziFirstRunConfiguration", "Stop-UlanziFirstRunConfiguration");
+  const command = `
+$ErrorActionPreference = 'Stop'
+${update}
+function Start-UlanziConfigurationCheck { param($Reason) $script:checks += $Reason }
+$script:controlPanelController = $null
+foreach ($previous in @('required', 'ready')) {
+    foreach ($exitCode in @(0,10)) {
+        $script:firstRunProcess = [pscustomobject]@{ HasExited = $false; ExitCode = $exitCode }
+        $script:firstRunProcess | Add-Member ScriptMethod Dispose { $script:disposeCount++ }
+        $script:firstRunProcess | Add-Member ScriptMethod WaitForExit { }
+        $script:setupStateBeforeWizard = [pscustomobject]@{ State = $previous; Message = 'original' }
+        $script:configurationState = 'configuring'
+        $script:configurationDialogOpen = $true
+        $script:firstRunOutputTask = $null
+        $script:firstRunErrorTask = $null
+        $script:checks = @()
+        $script:disposeCount = 0
+        Update-UlanziFirstRunConfiguration
+        if (-not $script:configurationDialogOpen -or $null -eq $script:firstRunProcess -or $script:disposeCount -ne 0) {
+            throw 'Polling closed a live wizard'
+        }
+        $script:firstRunProcess.HasExited = $true
+        Update-UlanziFirstRunConfiguration
+        Update-UlanziFirstRunConfiguration
+        if ($null -ne $script:firstRunProcess -or $script:configurationDialogOpen -or $script:disposeCount -ne 1) {
+            throw 'Wizard was not released exactly once'
+        }
+        if ($exitCode -eq 0 -and ($script:checks.Count -ne 0 -or $script:configurationState -ne $previous -or $script:configurationMessage -ne 'original')) {
+            throw 'Cancel did not restore previous state'
+        }
+        if ($exitCode -eq 10 -and ($script:checks.Count -ne 1 -or $script:checks[0] -ne 'first-run')) {
+            throw 'Commit did not trigger one restart validation'
+        }
+    }
+}`;
+  const result = spawnSync("powershell.exe", [
+    "-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(command, "utf16le").toString("base64"),
+  ], { encoding: "utf8", windowsHide: true, timeout: 10_000 });
+  assert.equal(result.status, 0, result.stderr);
 });

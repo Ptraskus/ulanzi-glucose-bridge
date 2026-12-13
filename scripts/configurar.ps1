@@ -1,6 +1,7 @@
 [CmdletBinding()]
 param(
-    [switch]$Console
+    [switch]$Console,
+    [switch]$FromTray
 )
 
 Set-StrictMode -Version Latest
@@ -44,8 +45,12 @@ foreach ($key in @("SENSOR_LIFETIME_DAYS", "LIBRE_SENSOR_LIFETIME_DAYS")) {
 function Read-WithDefault {
     param(
         [Parameter(Mandatory = $true)][string]$Prompt,
-        [Parameter(Mandatory = $true)][string]$Default
+        [Parameter(Mandatory = $true)][string]$Default,
+        [string]$Setting
     )
+    if ($Setting -and $null -ne $setupStart.values) {
+        $Default = [Convert]::ToString($setupStart.values.$Setting, [Globalization.CultureInfo]::InvariantCulture)
+    }
     $answer = Read-Host "$Prompt [$Default]"
     if ([string]::IsNullOrWhiteSpace($answer)) { return $Default }
     return $answer.Trim()
@@ -54,8 +59,12 @@ function Read-WithDefault {
 function Read-YesNoBoolean {
     param(
         [Parameter(Mandatory = $true)][string]$Prompt,
-        [Parameter(Mandatory = $true)][string]$Default
+        [Parameter(Mandatory = $true)][string]$Default,
+        [string]$Setting
     )
+    if ($Setting -and $null -ne $setupStart.values) {
+        $Default = if ($setupStart.values.$Setting) { "sim" } else { "nao" }
+    }
     $displayDefault = if ((Get-UlanziLanguage) -eq "en") { if ($Default -eq "sim") { "yes" } else { "no" } } else { $Default }
     $answer = (Read-WithDefault -Prompt $Prompt -Default $displayDefault).ToLowerInvariant()
     if ($answer -notin @("sim", "nao", "yes", "no")) { throw (Get-UlanziText -Key 'Resposta invalida. Use sim ou nao.') }
@@ -192,6 +201,12 @@ if (-not $ownsConfigMutex) {
 }
 
 $useGraphicalWizard = -not $Console
+$node = Get-Command node -ErrorAction Stop
+$setupCli = Join-Path $projectRoot "src\setup-config-cli.mjs"
+$setupStart = & $node.Source $setupCli read $projectRoot | ConvertFrom-Json
+if ($LASTEXITCODE -ne 0 -or $null -eq $setupStart) {
+    throw (Get-UlanziText -Key 'A configuracao informada e invalida; os arquivos anteriores foram preservados.')
+}
 $wizardSettings = $null
 if ($useGraphicalWizard) {
     if (-not [Environment]::UserInteractive) {
@@ -209,7 +224,7 @@ if ($useGraphicalWizard) {
             $configMutex.Dispose()
             exit 0
         }
-        $wizardSettings = Show-UlanziFirstRunWizard -HasExistingConfiguration:(Test-Path -LiteralPath $envPath) -InitialDisplayUnits $initialDisplayUnits -InitialSensorLifetimeDays $initialSensorLifetimeDays
+        $wizardSettings = Show-UlanziFirstRunWizard -HasExistingConfiguration:(Test-Path -LiteralPath $envPath) -InitialDisplayUnits $initialDisplayUnits -InitialSensorLifetimeDays $initialSensorLifetimeDays -InitialSettings $setupStart.values
     } catch {
         try {
             Add-Type -AssemblyName System.Windows.Forms -ErrorAction Stop
@@ -324,22 +339,22 @@ if ($useGraphicalWizard) {
     $displayUnits = (Read-WithDefault -Prompt (Get-UlanziText -Key 'Unidade das leituras (mgdl ou mmol)') -Default $initialDisplayUnits).ToLowerInvariant()
     if ($displayUnits -notin @("mgdl", "mmol")) { throw (Get-UlanziText -Key 'Unidade invalida. Use mgdl ou mmol.') }
     Write-Host (Get-UlanziText -Key 'A unidade escolhida altera as leituras. Todos os limites abaixo continuam em mg/dL.')
-    $lowThreshold = Read-WithDefault -Prompt (Get-UlanziText -Key 'Abaixo de qual valor usar a cor de glicemia baixa (mg/dL)') -Default "70"
-    $highThreshold = Read-WithDefault -Prompt (Get-UlanziText -Key 'Acima de qual valor usar a cor de glicemia alta (mg/dL)') -Default "180"
-    $staleMinutes = Read-WithDefault -Prompt (Get-UlanziText -Key 'Depois de quantos minutos considerar o dado antigo') -Default "15"
+    $lowThreshold = Read-WithDefault -Prompt (Get-UlanziText -Key 'Abaixo de qual valor usar a cor de glicemia baixa (mg/dL)') -Default "70" -Setting "LOW_THRESHOLD_MGDL"
+    $highThreshold = Read-WithDefault -Prompt (Get-UlanziText -Key 'Acima de qual valor usar a cor de glicemia alta (mg/dL)') -Default "180" -Setting "HIGH_THRESHOLD_MGDL"
+    $staleMinutes = Read-WithDefault -Prompt (Get-UlanziText -Key 'Depois de quantos minutos considerar o dado antigo') -Default "15" -Setting "STALE_AFTER_MINUTES"
     $sensorLifetimeDays = Read-WithDefault -Prompt (Get-UlanziText -Key 'Estimativa de duracao em dias (0 desativa; ponto decimal, ex. 10.5)') -Default ($initialSensorLifetimeDays.ToString([Globalization.CultureInfo]::InvariantCulture))
-    $alarmEnabled = Read-YesNoBoolean -Prompt (Get-UlanziText -Key 'Ativar alarmes sonoros (sim/nao)') -Default "nao"
+    $alarmEnabled = Read-YesNoBoolean -Prompt (Get-UlanziText -Key 'Ativar alarmes sonoros (sim/nao)') -Default "nao" -Setting "GLUCOSE_ALARM_ENABLED"
     Write-Host (Get-UlanziText -Key 'As regras sonoras a seguir ficam pre-selecionadas, mas so terao efeito depois de ativar o alarme geral.')
-    $upSlightThreshold = Read-WithDefault -Prompt (Get-UlanziText -Key 'Acima de qual valor alertar seta diagonal para cima (mg/dL)') -Default "140"
-    $downThreshold = Read-WithDefault -Prompt (Get-UlanziText -Key 'Abaixo de qual valor alertar seta para baixo ou diagonal para baixo (mg/dL)') -Default "90"
-    $doubleUpEnabled = Read-YesNoBoolean -Prompt (Get-UlanziText -Key 'Alertar seta dupla para cima (sim/nao)') -Default "sim"
-    $noDataEnabled = Read-YesNoBoolean -Prompt (Get-UlanziText -Key 'Alertar quando a leitura ficar SEM DADO (sim/nao)') -Default "sim"
-    $alarmHysteresis = Read-WithDefault -Prompt (Get-UlanziText -Key 'Histerese para rearmar alarmes por valor (mg/dL)') -Default "5"
-    $alarmCooldown = Read-WithDefault -Prompt (Get-UlanziText -Key 'Intervalo minimo para rearmar o mesmo alarme (minutos)') -Default "5"
-    $alarmOnStartupExtreme = Read-YesNoBoolean -Prompt (Get-UlanziText -Key 'Alertar baixa ou alta ja na primeira leitura (sim/nao)') -Default "sim"
-    $alarmOnRecoveryExtreme = Read-YesNoBoolean -Prompt (Get-UlanziText -Key 'Alertar baixa ou alta ao recuperar de SEM DADO (sim/nao)') -Default "sim"
-    $alarmMaxDeliveryAttempts = Read-WithDefault -Prompt (Get-UlanziText -Key 'Maximo de tentativas para entregar cada alarme') -Default "3"
-    $alarmDeliveryRetrySeconds = Read-WithDefault -Prompt (Get-UlanziText -Key 'Segundos entre tentativas de entrega do alarme') -Default "30"
+    $upSlightThreshold = Read-WithDefault -Prompt (Get-UlanziText -Key 'Acima de qual valor alertar seta diagonal para cima (mg/dL)') -Default "140" -Setting "GLUCOSE_ALARM_UP_SLIGHT_THRESHOLD_MGDL"
+    $downThreshold = Read-WithDefault -Prompt (Get-UlanziText -Key 'Abaixo de qual valor alertar seta para baixo ou diagonal para baixo (mg/dL)') -Default "90" -Setting "GLUCOSE_ALARM_DOWN_THRESHOLD_MGDL"
+    $doubleUpEnabled = Read-YesNoBoolean -Prompt (Get-UlanziText -Key 'Alertar seta dupla para cima (sim/nao)') -Default "sim" -Setting "GLUCOSE_ALARM_DOUBLE_UP_ENABLED"
+    $noDataEnabled = Read-YesNoBoolean -Prompt (Get-UlanziText -Key 'Alertar quando a leitura ficar SEM DADO (sim/nao)') -Default "sim" -Setting "GLUCOSE_ALARM_NO_DATA_ENABLED"
+    $alarmHysteresis = Read-WithDefault -Prompt (Get-UlanziText -Key 'Histerese para rearmar alarmes por valor (mg/dL)') -Default "5" -Setting "GLUCOSE_ALARM_HYSTERESIS_MGDL"
+    $alarmCooldown = Read-WithDefault -Prompt (Get-UlanziText -Key 'Intervalo minimo para rearmar o mesmo alarme (minutos)') -Default "5" -Setting "GLUCOSE_ALARM_COOLDOWN_MINUTES"
+    $alarmOnStartupExtreme = Read-YesNoBoolean -Prompt (Get-UlanziText -Key 'Alertar baixa ou alta ja na primeira leitura (sim/nao)') -Default "sim" -Setting "GLUCOSE_ALARM_ON_STARTUP_EXTREME"
+    $alarmOnRecoveryExtreme = Read-YesNoBoolean -Prompt (Get-UlanziText -Key 'Alertar baixa ou alta ao recuperar de SEM DADO (sim/nao)') -Default "sim" -Setting "GLUCOSE_ALARM_ON_RECOVERY_EXTREME"
+    $alarmMaxDeliveryAttempts = Read-WithDefault -Prompt (Get-UlanziText -Key 'Maximo de tentativas para entregar cada alarme') -Default "3" -Setting "GLUCOSE_ALARM_MAX_DELIVERY_ATTEMPTS"
+    $alarmDeliveryRetrySeconds = Read-WithDefault -Prompt (Get-UlanziText -Key 'Segundos entre tentativas de entrega do alarme') -Default "30" -Setting "GLUCOSE_ALARM_DELIVERY_RETRY_SECONDS"
 }
 
 $generation = [Guid]::NewGuid().ToString("D")
@@ -396,8 +411,8 @@ $envStagedPath = Join-Path $projectRoot ".env.new"
 $vaultStagedPath = Join-Path $secretsPath "vault.json.new"
 $envBackupPath = Join-Path $projectRoot ".env.backup"
 $vaultBackupPath = Join-Path $secretsPath "vault.json.backup"
-$envHadOriginal = Test-Path -LiteralPath $envPath
-$vaultHadOriginal = Test-Path -LiteralPath $vaultPath
+$envHadOriginal = $false
+$vaultHadOriginal = $false
 $envCommitStarted = $false
 $vaultCommitStarted = $false
 $configWriteLock = $null
@@ -408,14 +423,9 @@ try {
     # Ela e adquirida somente durante a validacao e o commit, nunca enquanto
     # o usuario ainda esta preenchendo o assistente.
     $configWriteLock = Acquire-ConfigWriteFileLock -Path $configWriteLockPath -StaleAfterSeconds 120
+    $envHadOriginal = Test-Path -LiteralPath $envPath
+    $vaultHadOriginal = Test-Path -LiteralPath $vaultPath
     [IO.File]::WriteAllLines($envStagedPath, $lines, [Text.UTF8Encoding]::new($false))
-
-    # Validate every non-secret option before touching the active config or vault.
-    $node = Get-Command node -ErrorAction Stop
-    & $node.Source (Join-Path $projectRoot "src\validate-config.mjs") $envStagedPath
-    if ($LASTEXITCODE -ne 0) {
-        throw (Get-UlanziText -Key 'A configuracao informada e invalida; os arquivos anteriores foram preservados.')
-    }
 
     $protectedSecrets = [ordered]@{}
     $protectedAwtrixPassword = ConvertTo-ProtectedValue $awtrixPassword
@@ -433,6 +443,11 @@ try {
     }
     $vaultJson = $vault | ConvertTo-Json -Depth 4
     [IO.File]::WriteAllText($vaultStagedPath, $vaultJson, [Text.UTF8Encoding]::new($false))
+    $setupMode = if ($Console) { "console" } else { "graphical" }
+    & $node.Source $setupCli prepare $projectRoot $setupStart.revision $setupMode
+    if ($LASTEXITCODE -ne 0) {
+        throw (Get-UlanziText -Key 'A configuracao informada e invalida; os arquivos anteriores foram preservados.')
+    }
 
     # Commit complete staged files. The shared generation makes a partial commit
     # fail closed in iniciar.ps1 instead of mixing old and new credentials.
@@ -450,11 +465,13 @@ try {
     Restore-PreviousFile -TargetPath $vaultPath -BackupPath $vaultBackupPath -HadOriginal $vaultHadOriginal -CommitStarted $vaultCommitStarted
     throw
 } finally {
-    if (Test-Path -LiteralPath $envStagedPath) { Remove-Item -LiteralPath $envStagedPath -Force }
-    if (Test-Path -LiteralPath $vaultStagedPath) { Remove-Item -LiteralPath $vaultStagedPath -Force }
-    if (Test-Path -LiteralPath $envBackupPath) { Remove-Item -LiteralPath $envBackupPath -Force }
-    if (Test-Path -LiteralPath $vaultBackupPath) { Remove-Item -LiteralPath $vaultBackupPath -Force }
-    Release-ConfigWriteFileLock -Lock $configWriteLock
+    if ($null -ne $configWriteLock) {
+        try {
+            foreach ($temporaryPath in @($envStagedPath, $vaultStagedPath, $envBackupPath, $vaultBackupPath)) {
+                if (Test-Path -LiteralPath $temporaryPath) { Remove-Item -LiteralPath $temporaryPath -Force }
+            }
+        } finally { Release-ConfigWriteFileLock -Lock $configWriteLock }
+    }
 }
 
 Write-Host ""
@@ -464,3 +481,5 @@ Write-Host (Get-UlanziText -Key 'Teste do display com 112 mg/dL simulado: inicia
 
 if ($ownsConfigMutex) { $configMutex.ReleaseMutex() }
 $configMutex.Dispose()
+# Only the tray uses this exit code; cancel remains a successful no-op for direct callers.
+if ($FromTray) { exit 10 }

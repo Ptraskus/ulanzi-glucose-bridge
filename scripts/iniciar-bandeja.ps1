@@ -102,6 +102,7 @@ $script:configurationCheckOperation = $null
 $script:configurationCheckDeadline = [DateTime]::MinValue
 $script:configurationCheckReason = "startup"
 $script:firstRunProcess = $null
+$script:setupStateBeforeWizard = $null
 $script:firstRunOutputTask = $null
 $script:firstRunErrorTask = $null
 
@@ -1409,6 +1410,7 @@ function Start-UlanziFirstRunConfiguration {
         return $false
     }
 
+    $script:setupStateBeforeWizard = Get-UlanziSetupState
     $script:configurationDialogOpen = $true
     $script:configurationState = "configuring"
     $script:configurationMessage = (Get-UlanziText -Key 'O assistente esta aberto. Conclua as etapas ou feche para continuar depois.')
@@ -1418,7 +1420,7 @@ function Start-UlanziFirstRunConfiguration {
     try {
         $startInfo = [Diagnostics.ProcessStartInfo]::new()
         $startInfo.FileName = $powershellExe
-        $startInfo.Arguments = '-NoProfile -STA -ExecutionPolicy Bypass -WindowStyle Hidden -File ' + (ConvertTo-UlanziConfigProcessArgument -Value $firstRunUiScript)
+        $startInfo.Arguments = '-NoProfile -STA -ExecutionPolicy Bypass -WindowStyle Hidden -File ' + (ConvertTo-UlanziConfigProcessArgument -Value $firstRunUiScript) + ' -FromTray'
         $startInfo.WorkingDirectory = $projectRoot
         $startInfo.UseShellExecute = $false
         $startInfo.CreateNoWindow = $true
@@ -1439,21 +1441,24 @@ function Start-UlanziFirstRunConfiguration {
         $script:firstRunOutputTask = $null
         $script:firstRunErrorTask = $null
         $script:configurationDialogOpen = $false
-        Set-UlanziConfigurationRequired -Message (Get-UlanziText -Key 'Nao foi possivel abrir o assistente. Tente novamente pelo painel.')
-        Show-TrayBalloon -Text $script:configurationMessage -Icon ([Windows.Forms.ToolTipIcon]::Error)
+        $script:configurationState = $script:setupStateBeforeWizard.State
+        $script:configurationMessage = $script:setupStateBeforeWizard.Message
+        Show-TrayBalloon -Text (Get-UlanziText -Key 'Nao foi possivel abrir o assistente. Tente novamente pelo painel.') -Icon ([Windows.Forms.ToolTipIcon]::Error)
         return $false
     }
 }
 
 function Update-UlanziFirstRunConfiguration {
     if ($null -eq $script:firstRunProcess) { return }
+    if (-not $script:firstRunProcess.HasExited) { return }
+    $exitCode = 1
     try {
-        if (-not $script:firstRunProcess.HasExited) { return }
         $script:firstRunProcess.WaitForExit()
+        $exitCode = $script:firstRunProcess.ExitCode
         if ($null -ne $script:firstRunOutputTask) { [void]$script:firstRunOutputTask.GetAwaiter().GetResult() }
         if ($null -ne $script:firstRunErrorTask) { [void]$script:firstRunErrorTask.GetAwaiter().GetResult() }
     } catch {
-        # A validacao dos arquivos abaixo determina o resultado real do assistente.
+        # Output is informational; the child signals a completed commit with its exit code.
     } finally {
         try { $script:firstRunProcess.Dispose() } catch { }
         $script:firstRunProcess = $null
@@ -1461,7 +1466,15 @@ function Update-UlanziFirstRunConfiguration {
         $script:firstRunErrorTask = $null
         $script:configurationDialogOpen = $false
     }
-    [void](Start-UlanziConfigurationCheck -Reason "first-run")
+    if ($exitCode -eq 10) {
+        [void](Start-UlanziConfigurationCheck -Reason "first-run")
+    } else {
+        $script:configurationState = $script:setupStateBeforeWizard.State
+        $script:configurationMessage = $script:setupStateBeforeWizard.Message
+        if ($exitCode -ne 0) {
+            Show-TrayBalloon -Text (Get-UlanziText -Key 'A configuracao informada e invalida; os arquivos anteriores foram preservados.') -Icon ([Windows.Forms.ToolTipIcon]::Error)
+        }
+    }
     if ($null -ne $script:controlPanelController) {
         try { & $script:controlPanelController.Refresh } catch { }
     }

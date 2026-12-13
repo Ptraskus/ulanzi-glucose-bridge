@@ -560,10 +560,7 @@ export function buildCycleDisplayState(
   sensorSession = null,
 ) {
   const state = buildDisplayState(reading, config, now, sensorSession);
-  if (
-    isGlucoseDisplayState(state) &&
-    (state.readingLifetimeMs ?? state.lifetimeMs) <= config.requestTimeoutMs
-  ) {
+  if (state.readingLifetimeMs !== null && state.readingLifetimeMs <= config.requestTimeoutMs) {
     // Se outro timeout puder cruzar o limite de validade, falhe fechado antes.
     return buildDisplayState(null, config, now, sensorSession);
   }
@@ -795,6 +792,12 @@ export async function run(argv = process.argv.slice(2)) {
             code: "REGRESSIVE_READING",
           });
         }
+        // A tolerated future timestamp must not extend the lifetime each time
+        // the source returns the same sample before the local clock catches up.
+        receivedReading.firstReceivedAtMs =
+          lastReading?.timestamp.getTime() === receivedReading.timestamp.getTime()
+            ? lastReading.firstReceivedAtMs
+            : clockObservedAt.getTime();
         lastReading = receivedReading;
         sourceFailures = 0;
         const sourceCompletedAt = new Date();
@@ -824,13 +827,15 @@ export async function run(argv = process.argv.slice(2)) {
       const observeCurrentAlarmState = async (observedAt = new Date()) => {
         if (!alarmTracker || alarmObservedThisCycle) return;
         alarmObservedThisCycle = true;
-        const hasGlucose = isGlucoseDisplayState(state);
+        // A sensor replacement estimate can hide fresh glucose on the display,
+        // but it must not override the independent numeric and trend alarms.
+        const alarmReading = state.readingLifetimeMs !== null ? lastReading : null;
         alarmTracker.observe(
           state.kind,
-          state.trend,
-          hasGlucose ? lastReading?.valueMgDl : undefined,
+          alarmReading?.trend,
+          alarmReading?.valueMgDl,
           observedAt,
-          hasGlucose ? lastReading?.timestamp : null,
+          alarmReading?.timestamp ?? null,
         );
         syncPendingSoundHealth(health, alarmTracker);
         await persistAlarmState(alarmStatePath, alarmTracker, logger, observedAt);

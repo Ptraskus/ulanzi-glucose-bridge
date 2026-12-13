@@ -16,6 +16,18 @@ function entryTimestamp(entry) {
   return new Date(entry?.dateString ?? entry?.sysTime ?? entry?.created_at);
 }
 
+export function parseNightscoutReading(data) {
+  const entry = Array.isArray(data) ? data[0] : null;
+  if (!entry) {
+    throw new BridgeError(tr("Nightscout returned no readings", "o Nightscout não retornou leituras"), { code: "NO_READING" });
+  }
+  return normalizeReading({
+    valueMgDl: entry.sgv ?? entry.glucose,
+    trend: entry.direction,
+    timestamp: entryTimestamp(entry),
+  }, "Nightscout");
+}
+
 function treatmentTimestamp(treatment) {
   const rawDate = treatment?.date ?? treatment?.mills;
   const hasNumericDate =
@@ -70,18 +82,7 @@ export class NightscoutSource {
       timeoutMs: this.timeoutMs,
       signal,
     });
-    const entry = Array.isArray(data) ? data[0] : null;
-    if (!entry) {
-      throw new BridgeError(tr("Nightscout returned no readings", "o Nightscout não retornou leituras"), { code: "NO_READING" });
-    }
-    return normalizeReading(
-      {
-        valueMgDl: entry.sgv ?? entry.glucose,
-        trend: entry.direction,
-        timestamp: entryTimestamp(entry),
-      },
-      "Nightscout",
-    );
+    return parseNightscoutReading(data);
   }
 
   async getSensorSession(now = new Date(), signal) {
@@ -134,8 +135,9 @@ export class NightscoutSource {
     const expectedEndMs = this.sensorSession
       ? this.sensorSession.startedAt.getTime() + this.sensorLifetimeMs
       : Number.POSITIVE_INFINITY;
-    const refreshMs = expectedEndMs <= nowMs ? ENDED_SENSOR_REFRESH_MS : SENSOR_REFRESH_MS;
-    this.nextSensorRefreshAtMs = Math.min(nowMs + refreshMs, expectedEndMs);
+    this.nextSensorRefreshAtMs = expectedEndMs <= nowMs
+      ? nowMs + ENDED_SENSOR_REFRESH_MS
+      : Math.min(nowMs + SENSOR_REFRESH_MS, expectedEndMs);
     return this.sensorSession;
   }
 }

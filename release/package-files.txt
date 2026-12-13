@@ -34,6 +34,7 @@ src/logger.mjs
 src/reading.mjs
 src/runtime-status.mjs
 src/source-factory.mjs
+src/setup-config-cli.mjs
 src/sources/json.mjs
 src/sources/mock.mjs
 src/sources/nightscout.mjs
@@ -42,6 +43,7 @@ src/support-diagnostics-cli.mjs
 src/update-manager.mjs
 src/update-cli.mjs
 src/validate-config.mjs
+src/validate-source-response.mjs
 scripts/configuracoes-ui.ps1
 scripts/configurar.ps1
 scripts/diagnosticos-ui.ps1

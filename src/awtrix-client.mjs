@@ -254,7 +254,9 @@ export class AwtrixClient {
       }
       return await this.detectMode(signal);
     } catch (error) {
-      if (!target || signal?.aborted || !["HTTP_NETWORK", "HTTP_TIMEOUT"].includes(error?.code)) throw error;
+      // A discovery reply cannot establish which device is trusted to receive
+      // Basic credentials. Authenticated clocks retry the configured host only.
+      if (!target || this.headers.authorization || signal?.aborted || !["HTTP_NETWORK", "HTTP_TIMEOUT"].includes(error?.code)) throw error;
       let recoveredHost;
       try {
         recoveredHost = await this.discoverHost(this.config.awtrix.host, { signal });

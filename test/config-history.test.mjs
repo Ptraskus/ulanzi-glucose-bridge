@@ -19,10 +19,88 @@ import { acquireConfigWriteLock } from "../src/config-write-lock.mjs";
 const execFileAsync = promisify(execFile);
 const projectRoot = dirname(dirname(fileURLToPath(import.meta.url)));
 const cliPath = join(projectRoot, "src", "config-history-cli.mjs");
+const setupCli = join(projectRoot, "src", "setup-config-cli.mjs");
 
 function sha256(value) {
   return createHash("sha256").update(value).digest("hex");
 }
+
+test("setup preserves unreviewed preferences and snapshots the previous pair under the existing lock", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "ulanzi-setup-history-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const envPath = join(root, ".env");
+  const vaultPath = join(root, ".secrets", "vault.json");
+  const historyDir = join(root, ".config-history");
+  const previousId = "11111111-1111-4111-8111-111111111111";
+  const nextId = "22222222-2222-4222-8222-222222222222";
+  const original = envText(70) + [
+    `CONFIG_GENERATION=${previousId}`, "GLUCOSE_ALARM_LOW_THRESHOLD_MGDL=63",
+    "GLUCOSE_ALARM_DOWN_THRESHOLD_MGDL=96", "GLUCOSE_ALARM_SOUND_PROFILE=reinforced",
+    "WINDOWS_FALLBACK_ALERT_ENABLED=true", 'COLOR_LOW="#FF0055"', "",
+  ].join("\n");
+  const oldVault = JSON.stringify({ generation: previousId, secrets: { AWTRIX_PASSWORD: "fixture-blob" } });
+  const staged = envText(75) + [
+    `CONFIG_GENERATION=${nextId}`, "GLUCOSE_ALARM_LOW_THRESHOLD_MGDL=75",
+    "GLUCOSE_ALARM_DOWN_THRESHOLD_MGDL=90", "GLUCOSE_ALARM_SOUND_PROFILE=normal",
+    "WINDOWS_FALLBACK_ALERT_ENABLED=false", "",
+  ].join("\n");
+  await mkdir(dirname(vaultPath));
+  await writeFile(envPath, original);
+  await writeFile(vaultPath, oldVault);
+  const invoke = (...args) => execFileAsync(process.execPath, [setupCli, args[0], root, ...args.slice(1)]);
+  const { stdout } = await invoke("read");
+  const { values, revision } = JSON.parse(stdout);
+  assert.equal(values.LOW_THRESHOLD_MGDL, 70);
+  assert.doesNotMatch(stdout, /fixture-blob/);
+  await writeFile(envPath + ".new", staged);
+  await writeFile(vaultPath + ".new", JSON.stringify({ generation: nextId, secrets: {} }));
+  const unlock = await acquireConfigWriteLock(envPath);
+  try {
+    await invoke("prepare", revision, "graphical");
+  } finally {
+    await unlock();
+  }
+  const merged = await readFile(envPath + ".new", "utf8");
+  for (const line of ["LOW_THRESHOLD_MGDL=75", "GLUCOSE_ALARM_LOW_THRESHOLD_MGDL=63", "GLUCOSE_ALARM_DOWN_THRESHOLD_MGDL=96",
+    "GLUCOSE_ALARM_SOUND_PROFILE=reinforced", "WINDOWS_FALLBACK_ALERT_ENABLED=true", 'COLOR_LOW="#FF0055"']) {
+    assert.ok(merged.split(/\r?\n/).includes(line), line);
+  }
+  assert.equal(await readFile(envPath, "utf8"), original);
+  const [snapshot] = await listConfigSnapshots({ historyDir });
+  assert.equal(snapshot.reason, "before-setup");
+  await writeFile(envPath, merged);
+  await writeFile(vaultPath, await readFile(vaultPath + ".new"));
+  await assert.rejects(invoke("prepare", revision, "graphical"), /Settings changed/);
+  await restoreConfigSnapshot({ envPath, vaultPath, historyDir, snapshotName: snapshot.name });
+  assert.equal(await readFile(envPath, "utf8"), original);
+  assert.equal(await readFile(vaultPath, "utf8"), oldVault);
+  await writeFile(envPath + ".new", staged);
+  await invoke("prepare", revision, "console");
+  assert.match(await readFile(envPath + ".new", "utf8"), /^GLUCOSE_ALARM_DOWN_THRESHOLD_MGDL=90$/m);
+});
+
+test("setup can repair an invalid or missing installation without archiving plaintext", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "ulanzi-setup-repair-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const envPath = join(root, ".env");
+  const vaultPath = join(root, ".secrets", "vault.json");
+  const historyDir = join(root, ".config-history");
+  const id = "22222222-2222-4222-8222-222222222222";
+  const proposed = envText() + `CONFIG_GENERATION=${id}\n`;
+  await mkdir(dirname(vaultPath));
+  await writeFile(envPath + ".new", proposed);
+  await writeFile(vaultPath + ".new", JSON.stringify({ generation: id, secrets: {} }));
+  for (const active of [null, envText() + "NIGHTSCOUT_TOKEN=synthetic-legacy-value\n"]) {
+    if (active !== null) await writeFile(envPath, active);
+    const { stdout } = await execFileAsync(process.execPath, [setupCli, "read", root]);
+    const { revision, values } = JSON.parse(stdout);
+    assert.equal(values, null);
+    assert.doesNotMatch(stdout, /synthetic-legacy-value/);
+    await execFileAsync(process.execPath, [setupCli, "prepare", root, revision, "graphical"]);
+    assert.equal(await readFile(envPath + ".new", "utf8"), proposed);
+    assert.deepEqual(await listConfigSnapshots({ historyDir }), []);
+  }
+});
 
 function envText(low = 70) {
   return [

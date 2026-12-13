@@ -148,6 +148,20 @@ test("relatorio higieniza JSON legado, BG e cabecalhos terminados em Auth", () =
   assert.match(exportedContent, /X-Auth: \[REDACTED\]/);
 });
 
+test("support logs export endpoint categories without hostnames, paths or credentials", () => {
+  const content = [
+    "GET https://synthetic.example/private-route?token=TEST_ONLY",
+    '{"device":"http://sample-clock.local:8080/device-id"}',
+    "Invalid URL: http://example.test:invalid/private-route.",
+  ].join("\n");
+  const report = buildSupportReport({ logs: [{ name: "bridge.log", content }] });
+  assert.equal(report.logs[0].content, [
+    "GET [internet-https]",
+    '{"device":"[local-network-http]"}',
+    "Invalid URL: [invalid].",
+  ].join("\n"));
+});
+
 test("relatorio registra configuracao quebrada sem impedir a exportacao", async () => {
   const directory = await mkdtemp(join(tmpdir(), "ulanzi-support-invalid-config-test-"));
   const destinationPath = join(directory, "diagnostico.json");
@@ -179,6 +193,31 @@ test("coleta somente a cauda limitada e sanitiza novamente logs preexistentes", 
     assert.match(result.logs[0].content, /OLDER CONTENT OMITTED/);
     assert.equal(result.logs[0].content.includes("141 mg/dL"), false);
     assert.equal(result.logs[0].content.includes("log-token"), false);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("support export drops only the incomplete first line and accounts for its bytes", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "ulanzi-support-boundary-"));
+  const logPath = join(directory, "bridge.log");
+  const complete = "safe UTF-8 line: café";
+  const omitted = "[OLDER CONTENT OMITTED]\n";
+  try {
+    await writeFile(`${logPath}.1`, "older archive");
+    for (const [prefix, tail, expected] of [
+      ["GET https://", `synthetic.example/private\r\n${complete}`, complete],
+      ["GET https://", "synthetic.example/private", ""],
+      ["earlier\n", complete, complete],
+      ["earlier\r\n", complete, complete],
+      ["earlier\r", `\n${complete}`, complete],
+      ["earlier\r", complete, complete],
+    ]) {
+      await writeFile(logPath, prefix + tail);
+      const result = await collectSanitizedLogs(logPath, { maxFiles: 2, maxTotalBytes: Buffer.byteLength(tail) });
+      assert.deepEqual(result.logs, [{ name: "bridge.log", truncated: true, content: omitted + expected }]);
+      assert.deepEqual(result.warnings, []);
+    }
   } finally {
     await rm(directory, { recursive: true, force: true });
   }

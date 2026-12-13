@@ -227,6 +227,22 @@ test("resposta vazia ou regressiva preserva a sessao de sensor conhecida", async
   assert.equal(afterRegression.startedAt.toISOString(), initial.startedAt.toISOString());
 });
 
+test("expired sensor sessions refresh after one minute, not on every poll", async () => {
+  let calls = 0;
+  const now = Date.parse("2026-08-20T12:00:00Z");
+  globalThis.fetch = async (url) => {
+    calls++;
+    const eventType = url.searchParams.get("find[eventType]");
+    return Response.json([{ eventType, created_at: "2026-07-01T12:00:00Z" }]);
+  };
+  const source = new NightscoutSource(sensorEnabledConfig);
+  await source.getSensorSession(new Date(now));
+  await source.getSensorSession(new Date(now + 30_000));
+  assert.equal(calls, 2);
+  await source.getSensorSession(new Date(now + 60_000));
+  assert.equal(calls, 4);
+});
+
 test("falha ao consultar tratamentos não impede a leitura de glicemia", async () => {
   globalThis.fetch = async (url) => {
     const parsed = new URL(url);

@@ -145,6 +145,63 @@ test("erros de rede do assistente nao incluem URL, corpo remoto nem credenciais"
   assert.doesNotMatch(request, /throw\s+.*\$Uri|throw\s+.*\$body|Write-(Host|Warning).*\$(Secret|Password|Token)/i);
 });
 
+test("Windows wizard workers accept exactly the reading shapes supported by each source", {
+  skip: process.platform !== "win32",
+}, async () => {
+  const timestamp = "2026-01-01T00:00:00Z";
+  const cases = [
+    ["nightscout", [{ sgv: 101, date: Date.parse(timestamp) }], true],
+    ["nightscout", [{ glucose: 101, dateString: timestamp }, {}], true],
+    ["nightscout", [], false],
+    ["nightscout", { sgv: 101, dateString: timestamp }, false],
+    ["nightscout", [{ sgv: 101, dateString: "invalid" }], false],
+    ["json", { valueMgDl: 101, timestamp }, true],
+    ["json", { valueMgDl: "101", timestamp }, false],
+    ["json", { valueMgDl: 101, timestamp: null }, false],
+    ["json", { valueMgDl: 101, timestamp, isLow: true, isHigh: true }, false],
+    ["json", [{ valueMgDl: 101, timestamp }], false],
+    ["json", "invalid JSON synthetic-private-marker", false],
+  ];
+  const server = createServer((req, res) => {
+    const index = Number(req.url.split("/")[1]);
+    const body = cases[index][1];
+    res.setHeader("content-type", "application/json; charset=utf-8");
+    res.end(typeof body === "string" ? body : JSON.stringify(body));
+  });
+  await new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  try {
+    const origin = `http://127.0.0.1:${server.address().port}`;
+    const wizardPath = join(projectRoot, "scripts", "primeira-configuracao-ui.ps1");
+    const worker = wizardScript.match(/\$workerScript = @'\r?\n([\s\S]*?)\r?\n'@/)?.[1];
+    assert.ok(worker);
+    const quote = (value) => `'${value.replaceAll("'", "''")}'`;
+    const result = await runWindowsPowerShell(`
+      $ErrorActionPreference = "Stop"
+      $wizardPath = ${quote(wizardPath)}
+      $worker = ${quote(worker)}
+      $sources = @(${cases.map(([source]) => quote(source)).join(",")})
+      $results = for ($i = 0; $i -lt $sources.Count; $i++) {
+        $url = "${origin}/$i"
+        $payload = @{ BaseUrl = $url; Authentication = 'public'; Secret = ''; Url = $url; Token = '' }
+        $pipeline = [PowerShell]::Create()
+        try {
+          [void]$pipeline.AddScript($worker).AddArgument($wizardPath).AddArgument($sources[$i]).AddArgument($payload).AddArgument([Threading.CancellationToken]::None).AddArgument('en')
+          $pipeline.Invoke()
+        } finally { $pipeline.Dispose() }
+      }
+      ConvertTo-Json -InputObject @($results) -Compress
+    `, 30_000);
+    assert.doesNotMatch(result.stdout + result.stderr, /synthetic-private-marker/);
+    assert.deepEqual(JSON.parse(result.stdout).map((entry) => entry.Status),
+      cases.map(([, , valid]) => valid ? "success" : "error"));
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
 test("testes de conexao nao bloqueiam o WinForms e podem ser cancelados com seguranca", () => {
   assert.doesNotMatch(wizardScript, /Application\]::DoEvents/);
   assert.match(wizardScript, /\[PowerShell\]::Create\(\)/);
