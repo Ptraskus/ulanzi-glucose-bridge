@@ -96,7 +96,6 @@ $script:failureNotified = @{}
 $script:lastFallbackAlarmFingerprint = $null
 $script:controlPanelController = $null
 $script:preferredDialogOwner = $null
-$script:preferredConfigurationTab = "alerts"
 $script:configurationState = "checking"
 $script:configurationMessage = (Get-UlanziText -Key 'Verificando a configuracao inicial...')
 $script:configurationCheckOperation = $null
@@ -280,6 +279,7 @@ $maintenanceItem = [Windows.Forms.ToolStripMenuItem]::new((Get-UlanziText -Key '
 $testSoundItem = [Windows.Forms.ToolStripMenuItem]::new((Get-UlanziText -Key 'Testar som'))
 $testSoundItem.Enabled = $false
 $configureItem = [Windows.Forms.ToolStripMenuItem]::new((Get-UlanziText -Key 'Configuracoes...'))
+$configureItem.Tag = "alerts"
 $openNightscoutItem = [Windows.Forms.ToolStripMenuItem]::new((Get-UlanziText -Key 'Abrir Nightscout'))
 if ([string]::IsNullOrWhiteSpace([string]$script:nightscoutUrl)) {
     $openNightscoutItem.Text = (Get-UlanziText -Key 'Nightscout nao configurado')
@@ -531,7 +531,8 @@ function Set-GlucoseDisplay {
     param(
         [Parameter(Mandatory = $true)][string]$Text,
         [Parameter(Mandatory = $true)][string]$Color,
-        [switch]$Simulated
+        [switch]$Simulated,
+        [switch]$Warmup
     )
 
     $script:displaySimulated = [bool]$Simulated
@@ -543,7 +544,7 @@ function Set-GlucoseDisplay {
     if ($script:lastDisplaySignature -eq $displaySignature) { return }
     $script:lastDisplaySignature = $displaySignature
     $glucoseLabel.Text = $Text
-    $widget.Width = if ($Simulated) { [Math]::Max(118, [Windows.Forms.TextRenderer]::MeasureText($Text, $glucoseLabel.Font).Width + 12) } else { 118 }
+    $widget.Width = if ($Simulated -or $Warmup) { [Math]::Max(118, [Windows.Forms.TextRenderer]::MeasureText($Text, $glucoseLabel.Font).Width + 12) } else { 118 }
     $windowTitle = Get-UlanziText -Key 'Ulanzi Glucose - Glicemia'
     $widget.Text = if ($Simulated) { "DEMO | $windowTitle" } else { $windowTitle }
     try {
@@ -555,6 +556,8 @@ function Set-GlucoseDisplay {
 
     $symbol = if ($Simulated) {
         "D"
+    } elseif ($Warmup) {
+        [string][char]0x2026
     } elseif ($Text -eq (Get-UlanziText -Key 'SEM DADO')) {
         "!"
     } elseif ($Text -eq (Get-UlanziText -Key 'TROCAR')) {
@@ -628,6 +631,12 @@ function Update-GlucoseDisplay {
         $source = Get-StatusProperty -Object $Status -Name "source"
         $simulated = (Get-StatusProperty -Object $source -Name "simulated" -DefaultValue $false) -eq $true
         $kind = [string](Get-StatusProperty -Object $Status -Name "kind" -DefaultValue "unavailable")
+        if ($kind -eq "sensor-warmup") {
+            $warmup = Get-UlanziWarmupPresentation -Sensor (Get-StatusProperty -Object $Status -Name "sensor")
+            if ($null -ne $warmup) { Set-GlucoseDisplay -Text $warmup.Short -Color "#FF8C00" -Warmup }
+            else { Set-GlucoseDisplay -Text (Get-UlanziText -Key 'SEM DADO') -Color "#FF3131" }
+            return
+        }
         if ($kind -eq "replace-sensor") {
             $replaceColor = [string](Get-StatusProperty -Object $Status -Name "textColor" -DefaultValue "#FF3131")
             Set-GlucoseDisplay -Text (Get-UlanziText -Key 'TROCAR') -Color $replaceColor -Simulated:$simulated
@@ -698,7 +707,10 @@ function Update-StatusDetails {
         $readingTimestamp = Get-StatusProperty -Object $Status -Name "readingTimestamp"
     }
     $displayKind = [string](Get-StatusProperty -Object $Status -Name "kind" -DefaultValue "unavailable")
-    if ($displayKind -eq "replace-sensor") {
+    if ($displayKind -eq "sensor-warmup") {
+        $warmup = Get-UlanziWarmupPresentation -Sensor (Get-StatusProperty -Object $Status -Name "sensor")
+        $readingItem.Text = if ($null -ne $warmup) { $warmup.Detail } else { Get-UlanziText -Key 'Sem leitura recente' }
+    } elseif ($displayKind -eq "replace-sensor") {
         $readingItem.Text = (Get-UlanziText -Key 'Leitura: trocar sensor')
     } elseif ($null -eq (ConvertTo-UtcDate -Value $readingTimestamp)) {
         $readingItem.Text = (Get-UlanziText -Key 'Leitura: nenhuma recebida')
@@ -969,6 +981,14 @@ function Get-OverallTrayStatus {
     }
     if ($sourceState -eq "error") { return [pscustomobject]@{ Text = (Get-UlanziText -Key 'fonte com erro'); Healthy = $false } }
     if ($tc001State -eq "error") { return [pscustomobject]@{ Text = (Get-UlanziText -Key 'TC001 com erro'); Healthy = $false } }
+    if ($displayKind -eq "sensor-warmup") {
+        if ($soundState -eq "error") { return [pscustomobject]@{ Text = (Get-UlanziText -Key 'comando de som com erro'); Healthy = $false } }
+        if ($automaticSoundEnabled -and $deviceSoundState -in @("muted", "silent")) {
+            return [pscustomobject]@{ Text = (Get-UlanziText -Key 'alertas sonoros silenciados no TC001'); Healthy = $false }
+        }
+        $warmup = Get-UlanziWarmupPresentation -Sensor (Get-StatusProperty -Object $Status -Name "sensor")
+        if ($null -ne $warmup) { return [pscustomobject]@{ Text = $warmup.Short; Healthy = $true } }
+    }
     if ($displayKind -eq "replace-sensor") {
         return [pscustomobject]@{ Text = (Get-UlanziText -Key 'trocar sensor'); Healthy = $false }
     }
@@ -1814,11 +1834,12 @@ function Show-UlanziControlPanel {
             [AllowNull()][Windows.Forms.IWin32Window]$Owner,
             [Parameter(Mandatory = $false)][ValidateSet("alerts", "behavior", "display", "connections", "advanced", "startup")][string]$InitialTab = "alerts"
         )
-        $script:preferredConfigurationTab = $InitialTab
+        # Both callbacks share the menu item, not the closure's script scope.
+        $configureItem.Tag = $InitialTab
         try {
             Invoke-PanelMenuAction -Item $configureItem -Owner $Owner -UnavailableMessage (Get-UlanziText -Key 'Conclua a operacao atual antes de editar os ajustes.')
         } finally {
-            $script:preferredConfigurationTab = "alerts"
+            $configureItem.Tag = "alerts"
         }
     }).GetNewClosure()
     $openVolume = ({
@@ -2054,7 +2075,7 @@ $configureItem.add_Click({
     $restartItem.Enabled = $false
     try {
         $dialogOwner = Get-PreferredDialogOwner
-        $result = Show-UlanziConfigurationDialog -Owner $dialogOwner -ProjectRoot $projectRoot -EnvPath $envPath -InitialTab $script:preferredConfigurationTab
+        $result = Show-UlanziConfigurationDialog -Owner $dialogOwner -ProjectRoot $projectRoot -EnvPath $envPath -InitialTab ([string]$configureItem.Tag)
         if ($result.Saved -ne $true) { return }
         if ($result.Changed -ne $true) {
             Show-TrayBalloon -Text (Get-UlanziText -Key 'Nenhuma configuracao foi alterada.') -Icon ([Windows.Forms.ToolTipIcon]::Info)

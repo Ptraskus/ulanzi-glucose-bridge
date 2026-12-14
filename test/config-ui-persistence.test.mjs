@@ -137,6 +137,7 @@ function Find-SettingsForm {
         Profile = $profile
         Units = $units
         SensorLifetime = $candidate.Controls.Find('sensorLifetimeControl', $true)[0]
+        SensorWarmup = $candidate.Controls.Find('sensorWarmupControl', $true)[0]
         Language = $language
         SaveButton = $saveButton
         SaveProgress = $saveProgress
@@ -208,6 +209,7 @@ function Invoke-FirstOpening {
             $located.Language.SelectedIndex = 1
             if ($located.SensorLifetime.Value -ne 14) { throw 'legacy sensor duration was not preserved' }
             $located.SensorLifetime.Value = 10.5
+            if ($located.SensorWarmup.Value -ne 0 -or -not $located.SensorWarmup.Enabled) { throw 'Warm-up should be optional and editable independently' }
             $script:selectedProfileText = [string]$profile.SelectedItem
             $saveButton = [Windows.Forms.Button]$located.SaveButton
             $script:saveWithinFooterInitial = Test-ControlFullyInsideParent -Control $saveButton
@@ -224,6 +226,19 @@ function Invoke-FirstOpening {
                 if (-not $script:saveWithinFooterMinimum) {
                     throw "Salvar e aplicar esta fora do rodape no tamanho minimo: $(Format-ControlBounds -Control $saveButton)"
                 }
+                $displayTabAtMinimum = $located.Tabs.TabPages['displayTab']
+                $located.Tabs.SelectedTab = $displayTabAtMinimum
+                $located.Form.PerformLayout()
+                $displayTabAtMinimum.ScrollControlIntoView($located.SensorWarmup)
+                $warmupTable = $located.SensorWarmup.Parent
+                $warmupRow = $warmupTable.GetRow($located.SensorWarmup)
+                $caption = $warmupTable.GetControlFromPosition(0, $warmupRow)
+                foreach ($label in $caption.Controls) {
+                    if (-not (Test-ControlFullyInsideParent $label)) { throw "Warm-up label clipped: $($label.Text)" }
+                }
+                $bounds = $displayTabAtMinimum.RectangleToClient($located.SensorWarmup.RectangleToScreen($located.SensorWarmup.ClientRectangle))
+                if (-not $displayTabAtMinimum.ClientRectangle.Contains($bounds)) { throw 'Warm-up input is not reachable at minimum window size' }
+                $located.SensorWarmup.Value = 47
                 $behaviorTabAtMinimum = $located.Tabs.TabPages['behaviorTab']
                 $located.Tabs.SelectedTab = $behaviorTabAtMinimum
                 $located.Form.PerformLayout()
@@ -305,6 +320,7 @@ function Invoke-SecondOpening {
             $script:reopenedProfileText = [string]$profile.SelectedItem
             $script:reopenedUnitIndex = [int]$located.Units.SelectedIndex
             if ($located.SensorLifetime.Value -ne 10.5) { throw 'fractional sensor duration did not persist' }
+            if ($located.SensorWarmup.Value -ne 47) { throw 'Warm-up minutes did not persist' }
             $script:secondInspected = $true
             $located.Form.Close()
         } catch {
@@ -571,6 +587,7 @@ test("janela salva perfil e unidade, preserva limites e descarta alteracoes nao 
     assert.match(persistedEnv, /^DISPLAY_UNITS=mmol$/m);
     assert.match(persistedEnv, /^APP_LANGUAGE=pt-BR$/m);
     assert.match(persistedEnv, /^SENSOR_LIFETIME_DAYS=10\.5$/m);
+    assert.match(persistedEnv, /^SENSOR_WARMUP_MINUTES=47$/m);
     assert.match(persistedEnv, /^LOW_THRESHOLD_MGDL=70$/m);
     assert.match(persistedEnv, /^HIGH_THRESHOLD_MGDL=180$/m);
     assert.match(persistedEnv, /^GLUCOSE_ALARM_LOW_THRESHOLD_MGDL=70$/m);

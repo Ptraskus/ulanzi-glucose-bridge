@@ -108,8 +108,11 @@ export function normalizeReading(input, source = "unknown") {
 }
 
 export function readingAgeMs(reading, now = new Date()) {
-  const timestampMs = Math.min(reading.timestamp.getTime(), reading.firstReceivedAtMs ?? Infinity);
-  return Math.max(0, now.getTime() - timestampMs);
+  return Math.max(0, now.getTime() - observedReadingTime(reading));
+}
+
+export function observedReadingTime(reading) {
+  return Math.min(reading.timestamp.getTime(), reading.firstReceivedAtMs ?? Infinity);
 }
 
 function displayValue(valueMgDl, units) {
@@ -118,26 +121,44 @@ function displayValue(valueMgDl, units) {
 }
 
 function sensorTiming(sensorSession, config, now) {
+  if (config.source === "mock" || sensorSession?.startedAt == null) return null;
   const lifetimeDays = config.sensor?.lifetimeDays;
-  if (!Number.isFinite(lifetimeDays) || lifetimeDays <= 0 || sensorSession?.startedAt == null) {
-    return null;
-  }
+  const manual = sensorSession.source === "manual";
+  // Manual activation authorizes tracking the wait, not an end-of-life
+  // estimate for a JSON feed or a different Nightscout sensor session.
+  const estimateExpiry = (!manual || sensorSession.confirmedByNightscout === true) &&
+    Number.isFinite(lifetimeDays) && lifetimeDays > 0;
+  const warmupMinutes = manual ? sensorSession.warmupMinutes : config.sensor?.warmupMinutes;
+  const estimateWarmup = Number.isFinite(warmupMinutes) && warmupMinutes > 0;
+  if (!estimateExpiry && !estimateWarmup && !manual) return null;
   const startedAt = sensorSession?.startedAt instanceof Date
     ? sensorSession.startedAt
     : new Date(sensorSession?.startedAt);
   const startedAtMs = startedAt.getTime();
   if (
     !Number.isFinite(startedAtMs) ||
-    startedAtMs > now.getTime() + 5 * 60_000
+    startedAtMs > now.getTime() + (estimateExpiry ? 5 * 60_000 : 0)
   ) {
     return null;
   }
-  const endsAtMs = startedAtMs + lifetimeDays * 24 * 60 * 60_000;
+  const endsAt = estimateExpiry ? new Date(startedAtMs + lifetimeDays * 86_400_000) : null;
+  const warmupEndsAt = estimateWarmup ? new Date(startedAtMs + warmupMinutes * 60_000) : null;
+  // Two hours bounds a waiting notice after a start with unknown duration; it is not an estimate
+  // that the sensor will be ready and must never produce a countdown.
+  const trackingEndsAt = warmupEndsAt ?? new Date(startedAtMs + 120 * 60_000);
   return {
     startedAt,
-    endsAt: new Date(endsAtMs),
-    remainingMs: endsAtMs - now.getTime(),
+    endsAt,
+    remainingMs: endsAt ? endsAt.getTime() - now.getTime() : Number.POSITIVE_INFINITY,
+    warmupEndsAt,
+    trackingEndsAt,
   };
+}
+
+export function warmupPresentation(warmupEndsAt, now, language) {
+  const minutes = warmupEndsAt ? Math.ceil((warmupEndsAt.getTime() - now.getTime()) / 60_000) : null;
+  const label = tr("WAIT", "AGUARDE", [], language);
+  return { text: minutes === null ? label : `${label} ${minutes}m`, warmupMinutesRemaining: minutes };
 }
 
 export function nonNumericDisplay(sensorEnded, language, colors) {
@@ -169,12 +190,30 @@ function replacementState(reading, timing, config, now, readingLifetimeMs = null
   };
 }
 
-export function buildDisplayState(reading, config, now = new Date(), sensorSession = null) {
+export function buildDisplayState(reading, config, now = new Date(), sensorSession = null, allowWarmup = true) {
   const staleAfterMs = config.staleAfterMinutes * 60_000;
-  const tooFarInFuture = reading && reading.timestamp.getTime() - now.getTime() > 5 * 60_000;
   const timing = sensorTiming(sensorSession, config, now);
+  const activated = timing && timing.startedAt <= now;
+  if (activated && reading && observedReadingTime(reading) < timing.startedAt.getTime()) {
+    reading = null;
+  }
+  const tooFarInFuture = reading && reading.timestamp.getTime() - now.getTime() > 5 * 60_000;
   if (!reading || tooFarInFuture || readingAgeMs(reading, now) >= staleAfterMs) {
     if (timing?.remainingMs <= 0) return replacementState(reading, timing, config, now);
+    if (!reading && activated && allowWarmup && !sensorSession.readingSeen && timing.trackingEndsAt > now) {
+      const trackingMs = timing.trackingEndsAt.getTime() - now.getTime();
+      const nextUpdateMs = timing.warmupEndsAt ? (trackingMs % 60_000 || 60_000) : Math.min(60_000, trackingMs);
+      return {
+        kind: "sensor-warmup", textColor: "#FF8C00", trend: null,
+        ...warmupPresentation(timing.warmupEndsAt, now, config.language ?? "en"),
+        displayUnits: config.displayUnits, language: config.language ?? "en", colors: config.colors,
+        lifetimeMs: Math.min(nextUpdateMs, timing.remainingMs),
+        readingLifetimeMs: null, ageMs: null,
+        sensorStartedAt: timing.startedAt, sensorEndsAt: timing.endsAt,
+        sensorEndsInMs: timing.endsAt ? timing.remainingMs : null,
+        warmupEndsAt: timing.warmupEndsAt, warmupTrackingEndsAt: timing.trackingEndsAt,
+      };
+    }
     return {
       ...nonNumericDisplay(false, config.language ?? "en", config.colors),
       displayUnits: config.displayUnits,
@@ -186,7 +225,7 @@ export function buildDisplayState(reading, config, now = new Date(), sensorSessi
       ageMs: reading && !tooFarInFuture ? readingAgeMs(reading, now) : null,
       sensorStartedAt: timing?.startedAt ?? null,
       sensorEndsAt: timing?.endsAt ?? null,
-      sensorEndsInMs: timing ? Math.max(0, timing.remainingMs) : null,
+      sensorEndsInMs: timing?.endsAt ? Math.max(0, timing.remainingMs) : null,
     };
   }
 
@@ -224,6 +263,6 @@ export function buildDisplayState(reading, config, now = new Date(), sensorSessi
     ageMs,
     sensorStartedAt: timing?.startedAt ?? null,
     sensorEndsAt: timing?.endsAt ?? null,
-    sensorEndsInMs: timing ? Math.max(0, timing.remainingMs) : null,
+    sensorEndsInMs: timing?.endsAt ? Math.max(0, timing.remainingMs) : null,
   };
 }

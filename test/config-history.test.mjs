@@ -36,13 +36,13 @@ test("setup preserves unreviewed preferences and snapshots the previous pair und
   const original = envText(70) + [
     `CONFIG_GENERATION=${previousId}`, "GLUCOSE_ALARM_LOW_THRESHOLD_MGDL=63",
     "GLUCOSE_ALARM_DOWN_THRESHOLD_MGDL=96", "GLUCOSE_ALARM_SOUND_PROFILE=reinforced",
-    "WINDOWS_FALLBACK_ALERT_ENABLED=true", 'COLOR_LOW="#FF0055"', "",
+    "WINDOWS_FALLBACK_ALERT_ENABLED=true", 'COLOR_LOW="#FF0055"', "SENSOR_WARMUP_MINUTES=47", "",
   ].join("\n");
   const oldVault = JSON.stringify({ generation: previousId, secrets: { AWTRIX_PASSWORD: "fixture-blob" } });
   const staged = envText(75) + [
     `CONFIG_GENERATION=${nextId}`, "GLUCOSE_ALARM_LOW_THRESHOLD_MGDL=75",
     "GLUCOSE_ALARM_DOWN_THRESHOLD_MGDL=90", "GLUCOSE_ALARM_SOUND_PROFILE=normal",
-    "WINDOWS_FALLBACK_ALERT_ENABLED=false", "",
+    "WINDOWS_FALLBACK_ALERT_ENABLED=false", "SENSOR_WARMUP_MINUTES=0", "",
   ].join("\n");
   await mkdir(dirname(vaultPath));
   await writeFile(envPath, original);
@@ -62,7 +62,7 @@ test("setup preserves unreviewed preferences and snapshots the previous pair und
   }
   const merged = await readFile(envPath + ".new", "utf8");
   for (const line of ["LOW_THRESHOLD_MGDL=75", "GLUCOSE_ALARM_LOW_THRESHOLD_MGDL=63", "GLUCOSE_ALARM_DOWN_THRESHOLD_MGDL=96",
-    "GLUCOSE_ALARM_SOUND_PROFILE=reinforced", "WINDOWS_FALLBACK_ALERT_ENABLED=true", 'COLOR_LOW="#FF0055"']) {
+    "GLUCOSE_ALARM_SOUND_PROFILE=reinforced", "WINDOWS_FALLBACK_ALERT_ENABLED=true", 'COLOR_LOW="#FF0055"', "SENSOR_WARMUP_MINUTES=47"]) {
     assert.ok(merged.split(/\r?\n/).includes(line), line);
   }
   assert.equal(await readFile(envPath, "utf8"), original);
@@ -77,6 +77,7 @@ test("setup preserves unreviewed preferences and snapshots the previous pair und
   await writeFile(envPath + ".new", staged);
   await invoke("prepare", revision, "console");
   assert.match(await readFile(envPath + ".new", "utf8"), /^GLUCOSE_ALARM_DOWN_THRESHOLD_MGDL=90$/m);
+  assert.match(await readFile(envPath + ".new", "utf8"), /^SENSOR_WARMUP_MINUTES=47$/m);
 });
 
 test("setup can repair an invalid or missing installation without archiving plaintext", async (t) => {

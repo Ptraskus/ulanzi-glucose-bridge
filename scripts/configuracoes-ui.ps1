@@ -1271,6 +1271,7 @@ function Show-UlanziConfigurationDialog {
                 HIGH_THRESHOLD_MGDL = (Get-UlanziText -Key 'limite alto')
                 STALE_AFTER_MINUTES = (Get-UlanziText -Key 'tempo ate SEM DADO')
                 SENSOR_LIFETIME_DAYS = (Get-UlanziText -Key 'duracao do sensor')
+                SENSOR_WARMUP_MINUTES = (Get-UlanziText -Key 'Warmup.SettingTitle')
                 POLL_INTERVAL_SECONDS = (Get-UlanziText -Key 'frequencia de consulta')
                 GLUCOSE_ALARM_ENABLED = (Get-UlanziText -Key 'controle geral dos alarmes')
                 GLUCOSE_ALARM_SOUND_PROFILE = (Get-UlanziText -Key 'padrao dos avisos sonoros')
@@ -1514,6 +1515,9 @@ function Show-UlanziConfigurationDialog {
         }
         [void](Add-UlanziInformation -Table $rangesTable -Height 62 -Text $sensorInformation)
         if ([string]$state.source -ne "nightscout") { $sensorControl.Enabled = $false }
+        $warmupControl = Add-UlanziNumberSetting -Table $rangesTable -Title (Get-UlanziText -Key 'Warmup.SettingTitle') -Description (Get-UlanziText -Key 'Warmup.SettingDescription') -Minimum 0 -Maximum 1440 -Value ([decimal]$values.SENSOR_WARMUP_MINUTES) -Unit "min"
+        $warmupControl.Name = "sensorWarmupControl"
+        $warmupControl.AccessibleName = Get-UlanziText -Key 'Warmup.SettingTitle'
         Complete-UlanziSettingsTable -Table $rangesTable
         Connect-UlanziSettingsScrolling -Tab $rangesTab -Table $rangesTable
 
@@ -1610,6 +1614,7 @@ function Show-UlanziConfigurationDialog {
             $lowControl,
             $highControl,
             $sensorControl,
+            $warmupControl,
             $pollControl,
             $staleControl,
             $hysteresisControl,
@@ -1879,6 +1884,7 @@ function Show-UlanziConfigurationDialog {
                 HIGH_THRESHOLD_MGDL = [double]$highControl.Value
                 STALE_AFTER_MINUTES = [double]$staleControl.Value
                 SENSOR_LIFETIME_DAYS = [decimal]$sensorControl.Value
+                SENSOR_WARMUP_MINUTES = [int]$warmupControl.Value
                 POLL_INTERVAL_SECONDS = [int]$pollControl.Value
                 GLUCOSE_ALARM_ENABLED = [bool]$alarmEnabledControl.Checked
                 GLUCOSE_ALARM_SOUND_PROFILE = [string]$profileKeys[$soundProfileControl.SelectedIndex]

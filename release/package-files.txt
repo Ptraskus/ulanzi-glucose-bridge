@@ -31,6 +31,7 @@ src/http.mjs
 src/index.mjs
 src/i18n.mjs
 src/logger.mjs
+src/manual-sensor-start.mjs
 src/reading.mjs
 src/runtime-status.mjs
 src/source-factory.mjs

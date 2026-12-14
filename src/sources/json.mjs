@@ -22,11 +22,14 @@ export class JsonSource {
   async getReading(_now, signal) {
     const headers = { accept: "application/json" };
     if (this.token) headers.authorization = `Bearer ${this.token}`;
-    const { data } = await fetchJson(this.url, {
+    const { data, response } = await fetchJson(this.url, {
       headers,
       timeoutMs: this.timeoutMs,
       signal,
     });
+    if (response.status === 204) {
+      throw new BridgeError(tr("the source has no reading yet", "a fonte ainda não tem leitura"), { code: "NO_READING" });
+    }
     return parseJsonReading(data);
   }
 }

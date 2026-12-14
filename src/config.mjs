@@ -262,6 +262,7 @@ export function readConfig(options = {}, environment = process.env) {
     displayUnits,
     sensor: {
       lifetimeDays: sensorLifetimeDays,
+      warmupMinutes: readNumber("SENSOR_WARMUP_MINUTES", 0, { min: 0, max: 1440, integer: true }),
     },
     alarm: {
       enabled: alarmEnabled,

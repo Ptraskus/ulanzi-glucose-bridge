@@ -17,9 +17,12 @@ function entryTimestamp(entry) {
 }
 
 export function parseNightscoutReading(data) {
-  const entry = Array.isArray(data) ? data[0] : null;
-  if (!entry) {
+  if (Array.isArray(data) && data.length === 0) {
     throw new BridgeError(tr("Nightscout returned no readings", "o Nightscout não retornou leituras"), { code: "NO_READING" });
+  }
+  const entry = Array.isArray(data) ? data[0] : null;
+  if (!entry || typeof entry !== "object") {
+    throw new BridgeError(tr("Nightscout returned invalid entries", "o Nightscout retornou registros invalidos"), { code: "INVALID_READING" });
   }
   return normalizeReading({
     valueMgDl: entry.sgv ?? entry.glucose,
@@ -55,6 +58,7 @@ export class NightscoutSource {
       ? createHash("sha1").update(config.nightscout.apiSecret).digest("hex")
       : "";
     this.sensorLifetimeMs = (config.sensor?.lifetimeDays ?? 0) * 24 * 60 * 60_000;
+    this.estimateWarmup = (config.sensor?.warmupMinutes ?? 0) > 0;
     this.sensorSession = null;
     this.nextSensorRefreshAtMs = 0;
   }
@@ -88,7 +92,7 @@ export class NightscoutSource {
   async getSensorSession(now = new Date(), signal) {
     // Expiry is an optional estimate, independent of the CGM manufacturer and
     // the glucose feed. Disabled installations need no treatment permission.
-    if (!(this.sensorLifetimeMs > 0)) return null;
+    if (!(this.sensorLifetimeMs > 0) && !this.estimateWarmup) return null;
     const nowMs = now instanceof Date ? now.getTime() : new Date(now).getTime();
     if (!Number.isFinite(nowMs)) throw new TypeError(tr("invalid sensor query time", "horario de consulta do sensor invalido"));
     if (nowMs < this.nextSensorRefreshAtMs) return this.sensorSession;
@@ -132,7 +136,7 @@ export class NightscoutSource {
     ) {
       this.sensorSession = latestSession;
     }
-    const expectedEndMs = this.sensorSession
+    const expectedEndMs = this.sensorSession && this.sensorLifetimeMs > 0
       ? this.sensorSession.startedAt.getTime() + this.sensorLifetimeMs
       : Number.POSITIVE_INFINITY;
     this.nextSensorRefreshAtMs = expectedEndMs <= nowMs

@@ -33,9 +33,9 @@ Remote sources require HTTPS. HTTP is accepted only on the same computer through
 
 The bridge requests `/api/v1/entries/sgv.json?count=1`. It needs a numeric `sgv` value in mg/dL and a valid reading timestamp; Nightscout's standard `direction` field supplies the trend. It does not require any particular `device` value or manufacturer-specific metadata. The configured display unit can still be mg/dL or mmol/L.
 
-Sensor-expiry estimation is a separate, optional feature. When enabled with `SENSOR_LIFETIME_DAYS` greater than zero, it uses the latest Nightscout `Sensor Start` or `Sensor Change` event and the duration you select. Zero disables the estimate and the event queries. Fractional durations are accepted, up to 365 days; choose the value for your actual sensor and avoid assuming a duration from another model. This is an estimate, not manufacturer-reported sensor status.
+The bridge queries Nightscout `Sensor Start` and `Sensor Change` events when either sensor duration is configured. `SENSOR_LIFETIME_DAYS` estimates expiry (fractional days, up to 365); `SENSOR_WARMUP_MINUTES` estimates the wait until the first reading (whole minutes, up to 1440). Set the duration for your actual model. A zero disables that estimate; leaving both at zero disables event queries. These estimates are not manufacturer-reported status.
 
-Some uploaders do not send treatment events, as the [Nightscout documentation explains](https://nightscout.github.io/nightscout/discover/#add-a-treatment-careportal). Ordinary glucose display only needs access to glucose entries; reading treatments is needed for the optional estimate. Without a suitable event or permission to read it, the bridge cannot derive an expected sensor end date; timestamp and stale-reading checks remain active.
+Some uploaders do not send treatment events, as the [Nightscout documentation explains](https://nightscout.github.io/nightscout/discover/#add-a-treatment-careportal). Ordinary glucose display only needs access to glucose entries; automatic detection also needs permission to read treatments. If your uploader doesn't record activation, **Display and sensor → I started a sensor** records the start locally for warm-up. No credentials, readings or changes are sent to Nightscout by that action.
 
 ## Choosing an uploader or hosting service
 

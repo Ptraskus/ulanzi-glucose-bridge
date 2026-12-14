@@ -89,7 +89,7 @@ test("painel abre a edicao diretamente na secao escolhida", () => {
   assert.match(uiScript, /"display" \{ \$rangesTab \}/);
   assert.match(uiScript, /@\("behavior", "startup"\)/);
   assert.match(uiScript, /@\("connections", "advanced"\)/);
-  assert.match(trayScript, /-InitialTab \$script:preferredConfigurationTab/);
+  assert.match(trayScript, /-InitialTab \(\[string\]\$configureItem\.Tag\)/);
 });
 
 test("valores recomendados nao substituem escolhas pessoais", () => {

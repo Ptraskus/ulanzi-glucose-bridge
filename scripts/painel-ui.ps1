@@ -246,6 +246,117 @@ function New-UlanziPanelFeature {
     return [pscustomobject]@{ Panel = $panel; PrimaryButton = $button }
 }
 
+function Show-UlanziSensorStartDialog {
+    param(
+        [Windows.Forms.IWin32Window]$Owner,
+        [Parameter(Mandatory = $true)][string]$ProjectRoot,
+        [int]$DefaultMinutes = 0,
+        [string]$Theme = "system",
+        [string]$PreferenceRoot
+    )
+
+    $node = Join-Path $ProjectRoot "runtime\node\node.exe"
+    if (-not [IO.File]::Exists($node)) { $node = (Get-Command node.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source }
+    $cli = Join-Path $ProjectRoot "src\manual-sensor-start.mjs"
+    $recordJson = & $node $cli get $ProjectRoot
+    if ($LASTEXITCODE -ne 0) { throw (Get-UlanziText -Key 'Warmup.SaveError') }
+    $hasRecord = -not [string]::IsNullOrWhiteSpace($recordJson) -and $recordJson.Trim() -ne "null"
+    $initialTime = [DateTime]::Now
+    if ($hasRecord) {
+        $record = $recordJson | ConvertFrom-Json
+        $recordedStart = [DateTimeOffset]::Parse([string]$record.startedAt, [Globalization.CultureInfo]::InvariantCulture)
+        $recordedMinutes = [int]$record.warmupMinutes
+        $trackingMinutes = if ($recordedMinutes -gt 0) { $recordedMinutes } else { 120 }
+        if ($recordedStart.AddMinutes($trackingMinutes) -gt [DateTimeOffset]::UtcNow) {
+            $initialTime = $recordedStart.LocalDateTime
+            $DefaultMinutes = $recordedMinutes
+        }
+    }
+
+    $dialog = [Windows.Forms.Form]::new()
+    try {
+        $dialog.Name = "sensorStartDialog"
+        $dialog.Text = Get-UlanziText -Key 'Warmup.Record'
+        $dialog.ClientSize = [Drawing.Size]::new(520, 302)
+        $dialog.StartPosition = [Windows.Forms.FormStartPosition]::CenterParent
+        $dialog.FormBorderStyle = [Windows.Forms.FormBorderStyle]::FixedDialog
+        $dialog.ShowInTaskbar = $false
+        $dialog.MinimizeBox = $false
+        $dialog.MaximizeBox = $false
+        $dialog.AutoScaleMode = [Windows.Forms.AutoScaleMode]::Dpi
+        $dialog.Font = [Drawing.Font]::new("Segoe UI", 10)
+        $dialog.Controls.Add((New-UlanziPanelLabel -Text (Get-UlanziText -Key 'Warmup.LocalTime') -X 18 -Y 12 -Width 485 -Height 24))
+        $when = [Windows.Forms.DateTimePicker]::new()
+        $when.Name = "activationTime"
+        $when.AccessibleName = Get-UlanziText -Key 'Warmup.LocalTime'
+        $when.Format = [Windows.Forms.DateTimePickerFormat]::Custom
+        $when.CustomFormat = "yyyy-MM-dd HH:mm:ss"
+        $when.SetBounds(18, 38, 260, 32)
+        $when.MinDate = [DateTimeOffset]::FromUnixTimeSeconds(0).LocalDateTime
+        $when.Value = $initialTime
+        $dialog.Controls.Add($when)
+        $dialog.Controls.Add((New-UlanziPanelLabel -Text (Get-UlanziText -Key 'Warmup.Duration') -X 18 -Y 80 -Width 485 -Height 24))
+        $duration = [Windows.Forms.TextBox]::new()
+        $duration.Name = "warmupMinutes"
+        $duration.AccessibleName = Get-UlanziText -Key 'Warmup.Duration'
+        $duration.SetBounds(18, 106, 102, 30)
+        $duration.Text = [string]$DefaultMinutes
+        $dialog.Controls.Add($duration)
+        $dialog.Controls.Add((New-UlanziPanelLabel -Text (Get-UlanziText -Key 'Warmup.DurationHint') -X 18 -Y 148 -Width 482 -Height 48 -Role "Muted"))
+        $feedback = New-UlanziPanelLabel -Text " " -X 18 -Y 205 -Width 482 -Height 40 -Role "Error"
+        $feedback.Name = "sensorStartFeedback"
+        $dialog.Controls.Add($feedback)
+        $save = New-UlanziPanelButton -Text (Get-UlanziText -Key 'Warmup.Save') -Width 112 -Role "Accent"
+        $save.Name = "saveSensorStart"
+        $save.Location = [Drawing.Point]::new(269, 252)
+        $cancel = New-UlanziPanelButton -Text (Get-UlanziText -Key 'Warmup.Cancel') -Width 110
+        $cancel.Name = "cancelSensorStart"
+        $cancel.Location = [Drawing.Point]::new(391, 252)
+        $cancel.DialogResult = [Windows.Forms.DialogResult]::Cancel
+        $clear = New-UlanziPanelButton -Text (Get-UlanziText -Key 'Warmup.Clear') -Width 202
+        $clear.Name = "clearSensorStart"
+        $clear.Location = [Drawing.Point]::new(18, 252)
+        $clear.Enabled = $hasRecord
+        $dialog.Controls.AddRange(@($save, $cancel, $clear))
+        $dialog.AcceptButton = $save
+        $dialog.CancelButton = $cancel
+        $save.add_Click({
+            $local = [DateTime]::SpecifyKind($when.Value, [DateTimeKind]::Unspecified)
+            if ([TimeZoneInfo]::Local.IsInvalidTime($local) -or $local.ToUniversalTime() -gt [DateTime]::UtcNow) {
+                $feedback.Text = Get-UlanziText -Key 'Warmup.InvalidTime'
+                return
+            }
+            $minutes = 0
+            $value = $duration.Text.Trim()
+            if ($value -ne "" -and (-not [int]::TryParse($value, [Globalization.NumberStyles]::None, [Globalization.CultureInfo]::InvariantCulture, [ref]$minutes) -or $minutes -gt 1440)) {
+                $feedback.Text = Get-UlanziText -Key 'Warmup.InvalidDuration'
+                return
+            }
+            $optionalMinutes = @()
+            if ($minutes -gt 0) { $optionalMinutes = @([string]$minutes) }
+            try {
+                $utc = $local.ToUniversalTime().ToString("o", [Globalization.CultureInfo]::InvariantCulture)
+                & $node $cli set $ProjectRoot $utc @optionalMinutes | Out-Null
+                if ($LASTEXITCODE -ne 0) { throw 'Sensor start not saved' }
+                $dialog.DialogResult = [Windows.Forms.DialogResult]::OK
+            } catch { $feedback.Text = Get-UlanziText -Key 'Warmup.SaveError' }
+        })
+        $clear.add_Click({
+            $answer = Show-UlanziOwnedMessageBox -Owner $dialog -Text (Get-UlanziText -Key 'Warmup.ClearConfirm') -Caption $dialog.Text -Buttons ([Windows.Forms.MessageBoxButtons]::YesNo) -Icon ([Windows.Forms.MessageBoxIcon]::Question)
+            if ($answer -ne [Windows.Forms.DialogResult]::Yes) { return }
+            try {
+                & $node $cli clear $ProjectRoot | Out-Null
+                if ($LASTEXITCODE -ne 0) { throw 'Sensor start not cleared' }
+                $dialog.DialogResult = [Windows.Forms.DialogResult]::Ignore
+            } catch { $feedback.Text = Get-UlanziText -Key 'Warmup.SaveError' }
+        })
+        Apply-UlanziUiTheme -Control $dialog -Theme $Theme -PreferenceRoot $PreferenceRoot
+        $result = $dialog.ShowDialog($Owner)
+        if ($result -eq [Windows.Forms.DialogResult]::OK) { return (Get-UlanziText -Key 'Warmup.Saved') }
+        if ($result -eq [Windows.Forms.DialogResult]::Ignore) { return (Get-UlanziText -Key 'Warmup.Cleared') }
+    } finally { $dialog.Dispose() }
+}
+
 function New-UlanziControlPanel {
     param(
         [Parameter(Mandatory = $true)][string]$ProjectRoot,
@@ -305,6 +416,8 @@ function New-UlanziControlPanel {
         LastStatus = $null
         Simulated = $false
         ConfiguredAlarmSummary = ""
+        WarmupMinutes = 0
+        ConfiguredSource = ""
         BeginBusy = $null
         EndBusy = $null
         RefreshPalette = $null
@@ -519,6 +632,21 @@ function New-UlanziControlPanel {
     $widgetButton = $widgetFeature.PrimaryButton
     [void](New-UlanziPanelFeature -Parent $displayPage -Y 272 -Title (Get-UlanziText -Key 'Tela do TC001 e sensor') -Description (Get-UlanziText -Key 'Ajuste cores, atualizacao da leitura e duracao do sensor.') -ButtonText (Get-UlanziText -Key 'Configurar tela e sensor') -ButtonRole "Accent" -Click ({ & $state.InvokeAction $OpenSettings @("display") (Get-UlanziText -Key 'Abrindo configuracoes de tela e sensor...') }).GetNewClosure())
 
+    $openSensorStart = Get-Command Show-UlanziSensorStartDialog -CommandType Function
+    $sensorStartFeature = New-UlanziPanelFeature -Parent $displayPage -Y 390 -Title (Get-UlanziText -Key 'Warmup.RecordTitle') -Description (Get-UlanziText -Key 'Warmup.RecordHelp') -ButtonText (Get-UlanziText -Key 'Warmup.Record') -Click ({
+        try {
+            $currentSource = Get-UlanziPanelProperty -Object (& $ReadStatus) -Name "source"
+            $mode = Get-UlanziPanelProperty -Object $currentSource -Name "mode" -DefaultValue $state.ConfiguredSource
+            if ($mode -notin @("nightscout", "json") -or (Get-UlanziPanelProperty -Object $currentSource -Name "simulated" -DefaultValue $false) -eq $true) {
+                $footerStatus.Text = Get-UlanziText -Key 'Warmup.RealSource'
+                return
+            }
+            $message = & $openSensorStart -Owner $form -ProjectRoot $ProjectRoot -DefaultMinutes $state.WarmupMinutes -Theme $state.Theme -PreferenceRoot $PreferenceRoot
+            if ($message) { $footerStatus.Text = $message }
+        } catch { $footerStatus.Text = Get-UlanziText -Key 'Warmup.SaveError' }
+    }).GetNewClosure()
+    $sensorStartFeature.PrimaryButton.Name = "recordSensorStart"
+
     $connectionsPage = $pages.connections
     $connectionsPage.Controls.Add((New-UlanziPanelLabel -Text (Get-UlanziText -Key 'Conexoes') -X 24 -Y 18 -Width 500 -Height 34 -Size 16 -Bold))
     $connectionsIntro = New-UlanziPanelLabel -Text (Get-UlanziText -Key 'Confira separadamente a fonte, o horario e o ultimo envio ao TC001. Senhas e tokens nunca aparecem aqui.') -X 24 -Y 58 -Width 700 -Height 48 -Role "Muted"
@@ -642,7 +770,9 @@ function New-UlanziControlPanel {
         foreach ($card in $allCards) {
             $role = switch ([string]$card.Level) { "ok" { "Success" }; "error" { "Error" }; default { "Warning" } }
             Set-UlanziUiControlRole -Control $card.Value -Palette $state.Palette -Role $role
+            if ($card.Level -eq "warmup") { $card.Value.ForeColor = [Drawing.Color]::DarkOrange }
             $card.Indicator.BackColor = switch ([string]$card.Level) {
+                "warmup" { [Drawing.Color]::DarkOrange }
                 "ok" { $state.Palette.Success }
                 "error" { $state.Palette.Error }
                 default { $state.Palette.Warning }
@@ -654,6 +784,7 @@ function New-UlanziControlPanel {
             Set-UlanziUiControlRole -Control $navButtons[$name] -Palette $state.Palette -Role $role
         }
         $overallLabel.ForeColor = switch ([string]$overallLabel.Tag) {
+            "Warmup" { [Drawing.Color]::DarkOrange }
             "Success" { $state.Palette.Success }
             "Error" { $state.Palette.Error }
             default { $state.Palette.Warning }
@@ -694,7 +825,7 @@ function New-UlanziControlPanel {
     }).GetNewClosure()
 
     $state.SetCard = ({
-        param([object]$Card, [string]$Value, [string]$Detail, [ValidateSet("ok", "warning", "error")][string]$Level)
+        param([object]$Card, [string]$Value, [string]$Detail, [ValidateSet("ok", "warning", "error", "warmup")][string]$Level)
         $role = switch ($Level) { "ok" { "Success" }; "error" { "Error" }; default { "Warning" } }
         if ($Card.Value.Text -cne $Value) { $Card.Value.Text = $Value }
         if ([string]$Card.Value.Tag -cne $role) { $Card.Value.Tag = $role }
@@ -702,6 +833,7 @@ function New-UlanziControlPanel {
         if ([string]$Card.Level -cne $Level) { $Card.Level = $Level }
         if ($null -ne $state.Palette) {
             $color = switch ($Level) {
+                "warmup" { [Drawing.Color]::DarkOrange }
                 "ok" { $state.Palette.Success }
                 "error" { $state.Palette.Error }
                 default { $state.Palette.Warning }
@@ -727,6 +859,8 @@ function New-UlanziControlPanel {
     $applyConfigurationResult = ({
         param([object]$ReadResult)
         $values = $ReadResult.state.values
+        $state.ConfiguredSource = [string](Get-UlanziPanelProperty -Object $ReadResult.state -Name "source" -DefaultValue "")
+        $state.WarmupMinutes = [int](Get-UlanziPanelProperty -Object $values -Name "SENSOR_WARMUP_MINUTES" -DefaultValue 0)
         $alarmEnabled = [bool]$values.GLUCOSE_ALARM_ENABLED
         $alarmLow = Get-UlanziPanelProperty -Object $values -Name "GLUCOSE_ALARM_LOW_THRESHOLD_MGDL" -DefaultValue $values.LOW_THRESHOLD_MGDL
         $alarmHigh = Get-UlanziPanelProperty -Object $values -Name "GLUCOSE_ALARM_HIGH_THRESHOLD_MGDL" -DefaultValue $values.HIGH_THRESHOLD_MGDL
@@ -973,6 +1107,15 @@ function New-UlanziControlPanel {
 
             $overallState = [string](Get-UlanziPanelProperty -Object $runtimeStatus -Name "healthStatus" -DefaultValue "starting")
             $kind = [string](Get-UlanziPanelProperty -Object $runtimeStatus -Name "kind" -DefaultValue "unavailable")
+            $warmup = $null
+            $wasWarmingUp = $kind -eq "sensor-warmup"
+            if ($wasWarmingUp) {
+                $warmup = Get-UlanziWarmupPresentation -Sensor (Get-UlanziPanelProperty -Object $runtimeStatus -Name "sensor")
+                if ($null -eq $warmup) {
+                    $kind = "unavailable"
+                    if ($overallState -ne "degraded") { $overallState = "unavailable" }
+                }
+            }
             $reading = Get-UlanziPanelProperty -Object $runtimeStatus -Name "reading"
             $expiry = Get-UlanziPanelProperty -Object $reading -Name "expiresAt" -DefaultValue (Get-UlanziPanelProperty -Object $runtimeStatus -Name "expiresAt")
             $expiresAt = ConvertTo-UlanziPanelDate $expiry
@@ -984,7 +1127,7 @@ function New-UlanziControlPanel {
             $readingValue = if ($kind -eq "replace-sensor") { (Get-UlanziText -Key 'TROCAR') } elseif ($kind -eq "unavailable") { (Get-UlanziText -Key 'SEM DADO') } else { [string](Get-UlanziPanelProperty -Object $runtimeStatus -Name "text" -DefaultValue (Get-UlanziText -Key 'Leitura atual')) }
             $readingLevel = if ($kind -eq "replace-sensor" -or $kind -eq "unavailable") { "error" } else { "ok" }
             $readingUnits = if ([string](Get-UlanziPanelProperty -Object $runtimeStatus -Name "displayUnits" -DefaultValue "mgdl") -eq "mmol") { "mmol/L" } else { "mg/dL" }
-            if ($kind -notin @("replace-sensor", "unavailable")) {
+            if ($kind -in @("low", "high", "in-range")) {
                 if ($simulated) { $readingValue = ($readingValue -split ' ')[0] }
                 $readingValue = "$readingValue $readingUnits"
             }
@@ -992,7 +1135,15 @@ function New-UlanziControlPanel {
                 $readingValue = "DEMO $readingValue"
                 $readingLevel = "warning"
             }
-            & $state.SetCard $statusCards.reading $readingValue ((Get-UlanziText -Key 'Recebida ') + (Format-UlanziPanelAge $readingTimestamp) + ".") $readingLevel
+            $readingDetail = if ($wasWarmingUp -and $null -eq $warmup) {
+                Get-UlanziText -Key 'Sem leitura recente'
+            } else { (Get-UlanziText -Key 'Recebida ') + (Format-UlanziPanelAge $readingTimestamp) + "." }
+            if ($null -ne $warmup) {
+                $readingValue = $warmup.Short
+                $readingLevel = "warmup"
+                $readingDetail = $warmup.Detail
+            }
+            & $state.SetCard $statusCards.reading $readingValue $readingDetail $readingLevel
 
             $overallLabel.Text = switch ($overallState) {
                 "active" { if ($simulated) { Get-UlanziText -Key 'Demo.Source' } else { Get-UlanziText -Key 'Tudo funcionando' } }
@@ -1003,6 +1154,10 @@ function New-UlanziControlPanel {
             }
             $overallLevel = if ($overallState -eq "active") { "ok" } elseif ($overallState -eq "starting") { "warning" } else { "error" }
             $overallLabel.Tag = switch ($overallLevel) { "ok" { "Success" }; "error" { "Error" }; default { "Warning" } }
+            if ($null -ne $warmup -and $overallState -ne "degraded") {
+                $overallLabel.Text = $warmup.Short
+                $overallLabel.Tag = "Warmup"
+            }
             if ($simulated) {
                 $overallLabel.Text = "DEMO | " + $overallLabel.Text
                 if ($overallLevel -eq "ok") { $overallLabel.Tag = "Warning" }
@@ -1042,6 +1197,7 @@ function New-UlanziControlPanel {
             $confirmedReadingAt = ConvertTo-UlanziPanelDate (Get-UlanziPanelProperty -Object $tc001 -Name "lastConfirmedReadingTimestamp")
             $tc001AwaitingCurrentReading = (
                 $tc001State -eq "confirmed" -and
+                $kind -in @("low", "high", "in-range") -and
                 $null -ne $currentReadingAt -and
                 ($null -eq $confirmedReadingAt -or $confirmedReadingAt -ne $currentReadingAt)
             )
@@ -1150,6 +1306,7 @@ function New-UlanziControlPanel {
         } finally {
             if ($null -ne $state.Palette) {
                 $overallColor = switch ([string]$overallLabel.Tag) {
+                    "Warmup" { [Drawing.Color]::DarkOrange }
                     "Success" { $state.Palette.Success }
                     "Error" { $state.Palette.Error }
                     default { $state.Palette.Warning }

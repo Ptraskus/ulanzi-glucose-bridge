@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
 import { safeErrorMessage } from "../src/errors.mjs";
-import { NightscoutSource } from "../src/sources/nightscout.mjs";
+import { NightscoutSource, parseNightscoutReading } from "../src/sources/nightscout.mjs";
+import { JsonSource } from "../src/sources/json.mjs";
 
 const originalFetch = globalThis.fetch;
 afterEach(() => {
@@ -17,6 +18,30 @@ const config = {
   },
 };
 const sensorEnabledConfig = { ...config, sensor: { lifetimeDays: 15 } };
+
+test("a JSON feed can report no sample without turning malformed data into a warm-up signal", async () => {
+  const source = new JsonSource({ requestTimeoutMs: 1000, jsonSource: { url: "https://source.example" } });
+  globalThis.fetch = async () => new Response(null, { status: 204 });
+  await assert.rejects(source.getReading(), { code: "NO_READING" });
+  globalThis.fetch = async () => Response.json({});
+  await assert.rejects(source.getReading(), { code: "INVALID_READING" });
+});
+
+test("warm-up monitoring distinguishes empty entries from invalid data and works without expiry tracking", async () => {
+  assert.throws(() => parseNightscoutReading([]), { code: "NO_READING" });
+  for (const data of [null, {}, [null]]) assert.throws(() => parseNightscoutReading(data), { code: "INVALID_READING" });
+  const now = new Date("2026-01-01T12:00:00Z");
+  let calls = 0;
+  globalThis.fetch = async (url) => {
+    calls += 1;
+    const eventType = url.searchParams.get("find[eventType]");
+    return Response.json([{ eventType, created_at: now.toISOString() }]);
+  };
+  const source = new NightscoutSource({ ...config, sensor: { lifetimeDays: 0, warmupMinutes: 45 } });
+  assert.equal((await source.getSensorSession(now)).startedAt.getTime(), now.getTime());
+  await source.getSensorSession(new Date(now.getTime() + 1_000));
+  assert.equal(calls, 2);
+});
 
 test("normaliza a leitura Nightscout e envia token somente ao host correto", async () => {
   let requestedUrl;

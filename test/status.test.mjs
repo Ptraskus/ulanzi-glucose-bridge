@@ -4,6 +4,36 @@ import { runtimeStatus } from "../src/index.mjs";
 import { createRuntimeHealth } from "../src/runtime-status.mjs";
 import { buildDisplayState } from "../src/reading.mjs";
 
+test("warm-up status has no glucose and cannot freeze or renew the countdown when republished", () => {
+  const start = new Date("2026-02-01T10:00:00Z");
+  const reading = { timestamp: new Date(start.getTime() - 1), valueMgDl: 50, trend: "down" };
+  const config = {
+    sensor: { warmupMinutes: 2, lifetimeDays: 0 }, colors: { unavailable: "red" },
+    staleAfterMinutes: 15, pollIntervalSeconds: 60,
+  };
+  const session = { startedAt: start };
+  const state = buildDisplayState(reading, config, start, session);
+  const health = createRuntimeHealth({ sourceMode: "nightscout" });
+  Object.assign(health.sound, { state: "error", lastAttemptOrigin: "automatic", pendingKind: "low", pendingAttempts: 3 });
+  const next = runtimeStatus(state, reading, health, new Date(start.getTime() + 60_000));
+  assert.equal(next.status, "sensor-warmup");
+  assert.equal(next.healthStatus, "warming-up");
+  assert.equal(next.sensor.status, "warmup");
+  assert.equal(next.sensor.warmupEndsAt, "2026-02-01T10:02:00.000Z");
+  assert.equal(next.sensor.warmupTrackingEndsAt, next.sensor.warmupEndsAt);
+  assert.equal(next.sensor.warmupMinutesRemaining, 1);
+  assert.equal(next.text, "WAIT 1m");
+  assert.equal(next.reading.timestamp, null);
+  assert.equal(next.sound.pendingKind, null);
+  assert.equal(next.trend, null);
+  health.tc001.state = "error";
+  assert.equal(runtimeStatus(state, reading, health, start).healthStatus, "degraded");
+  const end = runtimeStatus(state, reading, health, new Date(start.getTime() + 120_000));
+  assert.equal(end.status, "unavailable");
+  assert.equal(end.text, "NO DATA");
+  assert.equal(end.sensor.warmupMinutesRemaining, null);
+});
+
 test("publishing the same display state never moves the reading or sensor expiry", () => {
   const observedAt = new Date("2026-02-15T12:14:00Z");
   const reading = { valueMgDl: 120, trend: "flat", timestamp: new Date("2026-02-15T12:00:00Z") };

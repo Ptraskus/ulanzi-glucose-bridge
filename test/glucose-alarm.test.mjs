@@ -57,6 +57,16 @@ test("opcoes podem desligar alertas de extremos no inicio e na recuperacao", () 
   assert.equal(instance.observe("high", "flat", 190, at(300)), "high");
 });
 
+test("the first fresh extreme after a sensor warm-up respects the recovery alarm preference", () => {
+  for (const alertOnRecoveryExtremes of [true, false]) {
+    const instance = tracker({ alertOnRecoveryExtremes });
+    assert.equal(instance.observe("sensor-warmup", null, undefined, START), null);
+    assert.equal(instance.takeDueAttempt(START), null);
+    instance.observe("low", "flat", 65, at(60), at(60));
+    assert.equal(instance.takeDueAttempt(at(60))?.kind ?? null, alertOnRecoveryExtremes ? "low" : null);
+  }
+});
+
 test("setas vertical, dupla e diagonal compartilham um unico episodio de subida", () => {
   const instance = tracker({ noDataEnabled: false });
   assert.equal(instance.observe("in-range", "flat", 100, START), null);

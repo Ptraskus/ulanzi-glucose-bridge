@@ -11,6 +11,7 @@ export const EDITABLE_CONFIG_FIELDS = Object.freeze({
   HIGH_THRESHOLD_MGDL: { type: "number" },
   STALE_AFTER_MINUTES: { type: "number" },
   SENSOR_LIFETIME_DAYS: { type: "number" },
+  SENSOR_WARMUP_MINUTES: { type: "number", integer: true },
   POLL_INTERVAL_SECONDS: { type: "number", integer: true },
   GLUCOSE_ALARM_ENABLED: { type: "boolean" },
   GLUCOSE_ALARM_SOUND_PROFILE: {
@@ -194,6 +195,7 @@ export function editableValuesFromConfig(config) {
     HIGH_THRESHOLD_MGDL: config.highThresholdMgDl,
     STALE_AFTER_MINUTES: config.staleAfterMinutes,
     SENSOR_LIFETIME_DAYS: config.sensor.lifetimeDays,
+    SENSOR_WARMUP_MINUTES: config.sensor.warmupMinutes,
     POLL_INTERVAL_SECONDS: config.pollIntervalSeconds,
     GLUCOSE_ALARM_ENABLED: config.alarm.enabled,
     GLUCOSE_ALARM_SOUND_PROFILE: config.alarm.soundProfile,

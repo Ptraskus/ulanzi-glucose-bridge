@@ -140,6 +140,7 @@ Choose **mg/dL** or **mmol/L** independently of the language. The display uses w
 | Automatic sound alarms | Off. |
 | Windows fallback notifications | Off. |
 | Sensor-expiry estimate | Off (`SENSOR_LIFETIME_DAYS=0`). An optional model-specific duration supports fractional days, up to 365 days. |
+| Sensor warm-up estimate | No countdown by default (`SENSOR_WARMUP_MINUTES=0`). Set the total warm-up time for your model in **Display and sensor**. |
 
 The complete configuration reference is [.env.example](.env.example). For normal use, prefer the wizard, which saves credentials in the Windows-protected vault. Do not copy the example over an existing `.env`.
 
@@ -165,7 +166,11 @@ Example JSON response with fictitious data:
 
 Use the actual reading time; this example's timestamp will be stale if copied unchanged. Accepted trends: `double-up`, `up`, `up-slight`, `flat`, `down-slight`, `down`, `double-down`, `unknown`.
 
-An unavailable or stale reading shows **NO DATA** (**SEM DADO** in Portuguese). If sensor-expiry estimation is enabled, a recorded Nightscout `Sensor Start` or `Sensor Change` event and your configured duration can produce a **CHANGE** (**TROCAR**) status. This is an estimate, not a sensor-reported end-of-life status. Without the event the app cannot infer expiry; ordinary glucose display still works. When the estimate is disabled, the bridge does not query sensor events. A still-valid low or high reading retains priority until it becomes stale. The sensor-change state does not trigger the no-data sound.
+An unavailable or stale reading shows **NO DATA** (**SEM DADO** in Portuguese). If sensor-expiry estimation is enabled, a recorded Nightscout `Sensor Start` or `Sensor Change` event and your configured duration can produce a **CHANGE** (**TROCAR**) status. This is an estimate, not a sensor-reported end-of-life status. Without the event the app cannot infer expiry; ordinary glucose display still works. Nightscout sensor events are queried only if a warm-up or lifespan duration is configured. A still-valid low or high reading from the current sensor retains priority until it becomes stale. The sensor-change state does not trigger the no-data sound.
+
+**Started a new sensor?** The bridge cannot see a phone scan. If Nightscout records the activation or sensor change, the bridge can use its time. If it doesn't, open **Display and sensor → I started a sensor** on the Windows dashboard and enter the local time when you activated it. Enter the **total** warm-up duration (not the minutes left), or choose **0** if unknown. This record stays on this computer; it does not start the sensor or write to Nightscout. A custom JSON source can return HTTP 204 while awaiting its first reading; that response alone does not establish a sensor start.
+
+While waiting for the first reading, the display turns **orange**. With a known duration, AWTRIX NG shows an hourglass and the estimated minutes left (for example, **42m**); AWTRIX 3 shows **WAIT 42m**. Without a duration, it shows **WAIT** without a countdown for up to two hours. A valid reading from the new session ends the wait immediately. If the wait ends without a reading, the clock shows **NO DATA**, not “ready” or the previous sensor's value. Loss of connection by itself never starts a warm-up countdown.
 
 Automatic alerts are optional. Their visual thresholds and audible thresholds are independent. Sound profiles change beep patterns and repetition, not calibrated loudness. Hysteresis and rearming delays reduce repeated alerts near thresholds. The `double-down` arrow is displayed but currently has no dedicated sound rule. Test the clock's actual behavior before relying on notifications.
 

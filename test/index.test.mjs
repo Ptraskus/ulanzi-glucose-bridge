@@ -180,6 +180,15 @@ test("TROCAR verifica novo sensor em no maximo um minuto", () => {
   assert.equal(nextCycleDelay(longPollConfig, false, 0, state), 60_000);
 });
 
+test("the warm-up poll follows the actual minute boundary without entering the no-data backoff", () => {
+  const config = { ...safetyConfig, pollIntervalSeconds: 3600, sensor: { warmupMinutes: 45 } };
+  const session = { startedAt: new Date(NOW.getTime() - 37_000) };
+  const state = buildCycleDisplayState(null, false, config, NOW, session);
+  assert.equal(state.text, "WAIT 45m");
+  assert.equal(nextCycleDelay(config, false, 0, state), 23_000);
+  assert.equal(buildCycleDisplayState(null, true, config, NOW, session).kind, "unavailable");
+});
+
 test("TROCAR não cria alarme sonoro de SEM DADO", () => {
   const tracker = new GlucoseAlarmTracker({ noDataEnabled: true, cooldownMs: 0 });
   tracker.observe("in-range", "flat", 112, NOW, NOW);

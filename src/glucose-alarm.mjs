@@ -90,7 +90,8 @@ export class GlucoseAlarmTracker {
     const nowMs = timeMs(now);
     const hasNumericValue = Number.isFinite(valueMgDl);
     const available = kind !== "unavailable" && hasNumericValue;
-    const wasRecovering = this.seen && this.previousKind === "unavailable" && available;
+    const wasRecovering = this.seen && available &&
+      (this.previousKind === "unavailable" || this.previousKind === "sensor-warmup");
     const firstObservation = !this.seen;
 
     const qualifies = {

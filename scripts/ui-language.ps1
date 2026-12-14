@@ -115,6 +115,30 @@ function Get-UlanziText {
     }.GetNewClosure())
 }
 
+function Get-UlanziWarmupPresentation {
+    param([AllowNull()][object]$Sensor, [DateTimeOffset]$Now = [DateTimeOffset]::UtcNow)
+
+    $dates = @{}
+    if ($null -ne $Sensor) {
+        foreach ($name in @("warmupTrackingEndsAt", "warmupEndsAt")) {
+            $field = $Sensor.PSObject.Properties[$name]
+            $value = if ($Sensor -is [Collections.IDictionary]) { $Sensor[$name] } elseif ($null -ne $field) { $field.Value }
+            $parsed = [DateTimeOffset]::MinValue
+            if ([DateTimeOffset]::TryParse([string]$value, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::AssumeUniversal, [ref]$parsed)) {
+                $dates[$name] = $parsed
+            }
+        }
+    }
+    $trackingEnd = if ($dates.ContainsKey("warmupTrackingEndsAt")) { $dates.warmupTrackingEndsAt } else { $dates["warmupEndsAt"] }
+    if ($null -eq $trackingEnd -or $trackingEnd -le $Now) { return $null }
+    if ($dates.ContainsKey("warmupEndsAt")) {
+        if ($dates.warmupEndsAt -le $Now) { return $null }
+        $minutes = [int][Math]::Ceiling(($dates.warmupEndsAt - $Now).TotalMinutes)
+        return @{ Short = Get-UlanziText -Key 'Warmup.ShortEstimate' -Arguments @($minutes); Detail = Get-UlanziText -Key 'Warmup.Estimate' -Arguments @($minutes) }
+    }
+    return @{ Short = Get-UlanziText -Key 'Warmup.Short'; Detail = Get-UlanziText -Key 'Warmup.Waiting' }
+}
+
 function Show-UlanziLanguagePicker {
     param([AllowEmptyString()][string]$PreferenceRoot)
     Add-Type -AssemblyName System.Windows.Forms

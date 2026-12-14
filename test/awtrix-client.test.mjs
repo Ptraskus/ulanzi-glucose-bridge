@@ -85,6 +85,38 @@ test("TROCAR usa texto simples nas duas versoes do AWTRIX", () => {
   assert.equal(legacy.text, "TROCAR");
 });
 
+test("warm-up is orange on both clocks, with an hourglass and minutes that fit the NG matrix", () => {
+  for (const [text, minutes] of [["WAIT", null], ["AGUARDE", null], ["WAIT 27m", 27], ["AGUARDE 1m", 1], ["WAIT 1440m", 1440]]) {
+    const waiting = { kind: "sensor-warmup", text, textColor: "#FF8C00", warmupMinutesRemaining: minutes, lifetimeMs: 12_000 };
+    const ng = ngPayload(waiting, config);
+    const legacy = awtrix3Payload(waiting, config);
+    if (minutes === null) {
+      assert.equal(ng.text, text);
+      assert.equal(ng.textColor, "#FF8C00");
+      assert.equal(ng.draw, undefined);
+    } else {
+      assert.equal(ng.text, "");
+      const [command, color, ...pixels] = ng.draw[0];
+      assert.equal(command, "pixels");
+      assert.equal(color, "#FF8C00");
+      const rows = Array.from({ length: 8 }, () => Array(32).fill("."));
+      for (let i = 0; i < pixels.length; i += 2) {
+        const [x, y] = pixels.slice(i, i + 2);
+        assert.ok(x >= 0 && x < 32 && y >= 0 && y < 8);
+        rows[y][x] = "#";
+      }
+      assert.deepEqual(rows.slice(1).map(row => row.slice(2, 7).join("")), [
+        "#####", "#...#", ".#.#.", "..#..", ".#.#.", "#...#", "#####",
+      ]);
+      assert.ok(rows[5].slice(10).includes("#"), "the duration must appear beside the hourglass");
+    }
+    assert.equal(ng.lifetimeMs, 12_000);
+    assert.equal(legacy.text, text);
+    assert.equal(legacy.color, "#FF8C00");
+    assert.equal(legacy.lifetime, 12);
+  }
+});
+
 test("the NG demo draws a fixed DEMO label next to the value; legacy never scrolls an unmarked number", () => {
   const demo = { ...config, source: "mock" };
   for (const text of ["20 -", "112 ^", "600 vv", "1.1 ?", "33.3 /"]) {

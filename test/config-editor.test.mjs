@@ -166,6 +166,26 @@ test("editor roundtrips generic duration, explicitly disables legacy expiry, and
   })), { code: "INVALID_CONFIG" });
 });
 
+test("sensor warm-up is optional, independent of sensor life, and accepts only whole minutes", () => {
+  const original = validMockEnv("SENSOR_LIFETIME_DAYS=0");
+  const defaults = editableValuesFromConfig(validateConfigDocument(original));
+  assert.equal(defaults.SENSOR_WARMUP_MINUTES, 0);
+  assert.equal(updateEnvText(original, defaults), original);
+  let updated = original;
+  for (const minutes of [1, 47, 1440, 0]) {
+    updated = updateEnvText(updated, { SENSOR_WARMUP_MINUTES: minutes });
+    const config = validateConfigDocument(updated);
+    assert.equal(config.sensor.warmupMinutes, minutes);
+    assert.equal(config.sensor.lifetimeDays, 0);
+    assert.equal(editableValuesFromConfig(config).SENSOR_WARMUP_MINUTES, minutes);
+  }
+  for (const invalid of ["-1", "1441", "1.5", "unknown", "Infinity"]) {
+    assert.throws(() => validateConfigDocument(validMockEnv("SENSOR_WARMUP_MINUTES=" + invalid)), /SENSOR_WARMUP_MINUTES/);
+  }
+  assert.throws(() => normalizeEditableChanges({ SENSOR_WARMUP_MINUTES: 1.5 }), /SENSOR_WARMUP_MINUTES/);
+  assert.deepEqual(externalEditableOverrides(original, { sensor_warmup_minutes: "47" }), ["SENSOR_WARMUP_MINUTES"]);
+});
+
 test("validacao usa somente o documento informado e exige configuracao real do AWTRIX", () => {
   const previous = process.env.AWTRIX_HOST;
   process.env.AWTRIX_HOST = "http://valor-externo.test";

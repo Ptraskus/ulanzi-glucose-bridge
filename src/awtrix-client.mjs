@@ -7,8 +7,7 @@ import { isGlucoseDisplayState } from "./reading.mjs";
 // A scrolling number could outlast its prefix on the 32x8 matrix. Keep the
 // demo label visible without ever showing an unmarked synthetic value.
 const DEMO_DISPLAY = { text: "DEMO", color: "#60A5FA" };
-// Compact glyphs reserve the left 17 columns for DEMO, even for 33.3 mmol/L.
-const DEMO_GLYPHS = {
+const COMPACT_GLYPHS = {
   D: ["110", "101", "101", "101", "110"],
   E: ["111", "100", "110", "100", "111"],
   M: ["10001", "11011", "10101", "10001", "10001"],
@@ -24,13 +23,16 @@ const DEMO_GLYPHS = {
   8: ["111", "101", "111", "101", "111"],
   9: ["111", "101", "111", "001", "111"],
   ".": ["0", "0", "0", "0", "1"],
+  "⌛": ["11111", "10001", "01010", "00100", "01010", "10001", "11111"],
+  " ": ["0"],
+  m: ["00000", "00000", "11010", "10101", "10101"],
 };
 
-function demoPixels(text, originX, color) {
+function compactPixels(text, originX, color) {
   const pixels = ["pixels", color];
   let cursor = originX;
   for (const character of text) {
-    const glyph = DEMO_GLYPHS[character];
+    const glyph = COMPACT_GLYPHS[character];
     for (let y = 0; y < glyph.length; y++) {
       for (let x = 0; x < glyph[y].length; x++) {
         if (glyph[y][x] === "1") pixels.push(cursor + x, y + 1);
@@ -221,12 +223,16 @@ export function ngPayload(state, config) {
       ...common,
       text: "",
       draw: [
-        demoPixels(DEMO_DISPLAY.text, 0, DEMO_DISPLAY.color),
-        demoPixels(state.text.split(" ")[0], 19, state.textColor),
+        compactPixels(DEMO_DISPLAY.text, 0, DEMO_DISPLAY.color),
+        compactPixels(state.text.split(" ")[0], 19, state.textColor),
       ],
     };
   }
-  if (demo || state.kind === "unavailable" || state.kind === "replace-sensor") {
+  if (!demo && state.kind === "sensor-warmup" && state.warmupMinutesRemaining > 0) {
+    // Keep the hourglass and the minute unit on screen together on the 32x8 matrix.
+    return { ...common, text: "", draw: [compactPixels(`⌛ ${state.warmupMinutesRemaining}m`, 2, state.textColor)] };
+  }
+  if (demo || !isGlucoseDisplayState(state)) {
     return {
       text: demo ? DEMO_DISPLAY.text : state.text,
       textColor: demo ? DEMO_DISPLAY.color : state.textColor,

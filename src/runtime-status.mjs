@@ -1,4 +1,4 @@
-import { isGlucoseDisplayState, nonNumericDisplay } from "./reading.mjs";
+import { isGlucoseDisplayState, nonNumericDisplay, warmupPresentation } from "./reading.mjs";
 
 function isoTimestamp(value) {
   if (!value) return null;
@@ -91,6 +91,7 @@ function healthStatus(state, health, readingTimestamp, sensorEnded = false) {
     return "degraded";
   }
   if (state.kind === "replace-sensor" || sensorEnded) return "action-required";
+  if (state.kind === "sensor-warmup") return "warming-up";
   if (state.kind === "unavailable") return "unavailable";
   if (
     readingTimestamp &&
@@ -125,16 +126,35 @@ export function runtimeStatus(state, reading, health, now = new Date()) {
     sound: { ...defaults.sound, ...health?.sound },
     deviceSound: { ...defaults.deviceSound, ...health?.deviceSound },
   };
-  const readingTimestamp = isoTimestamp(reading?.timestamp);
   const sensorStartedAt = isoTimestamp(state.sensorStartedAt);
+  const sampleTimestamp = isoTimestamp(reading?.timestamp);
+  const sampleMs = Math.min(Date.parse(sampleTimestamp), reading?.firstReceivedAtMs ?? Infinity);
+  const startMs = Date.parse(sensorStartedAt);
+  const readingTimestamp = startMs <= now.getTime() && sampleMs < startMs ? null : sampleTimestamp;
   const sensorEndsAt = isoTimestamp(state.sensorEndsAt);
   const sensorEndsAtMs = sensorEndsAt ? new Date(sensorEndsAt).getTime() : Number.NaN;
   const sensorEnded = Number.isFinite(sensorEndsAtMs) && sensorEndsAtMs <= now.getTime();
-  if (isGlucoseDisplayState(state) && state.expiresAtMs <= now.getTime()) {
+  const waitExpired = state.kind === "sensor-warmup" && (sensorEnded || state.warmupTrackingEndsAt <= now);
+  if (waitExpired || (isGlucoseDisplayState(state) && state.expiresAtMs <= now.getTime())) {
     state = { ...state, ...nonNumericDisplay(sensorEnded, state.language ?? "en", state.colors ?? {}) };
   }
+  const warmingUp = state.kind === "sensor-warmup";
+  if (warmingUp) {
+    state = { ...state, ...warmupPresentation(state.warmupEndsAt, now, state.language ?? "en") };
+    // The next observation cancels obsolete pending alarms. Do not advertise
+    // one to the Windows fallback in the meantime (for example during recovery).
+    if (safeHealth.sound.lastAttemptOrigin === "automatic" && safeHealth.sound.pendingKind) {
+      Object.assign(safeHealth.sound, {
+        state: safeHealth.sound.lastConfirmedAt ? "confirmed" : "idle",
+        pendingKind: null, pendingAttempts: 0, pendingMaxAttempts: 0, lastError: null,
+      });
+    }
+  }
   const available = isGlucoseDisplayState(state);
-  const replaceSensor = state.kind === "replace-sensor";
+  let sensorStatus = sensorStartedAt ? "awaiting-reading" : "unknown";
+  if (sensorStartedAt && readingTimestamp) sensorStatus = "active";
+  if (sensorEnded) sensorStatus = "replace";
+  if (warmingUp) sensorStatus = "warmup";
   const expiresAt =
     available && Number.isFinite(state.lifetimeMs)
       ? new Date(state.expiresAtMs ?? now.getTime() + state.lifetimeMs).toISOString()
@@ -142,7 +162,7 @@ export function runtimeStatus(state, reading, health, now = new Date()) {
   return {
     version: 2,
     // Campos legados mantêm compatibilidade com versões anteriores da bandeja.
-    status: available ? "active" : replaceSensor ? "replace-sensor" : "unavailable",
+    status: available ? "active" : state.kind,
     text: state.text,
     displayUnits: state.displayUnits === "mmol" ? "mmol" : "mgdl",
     language: state.language === "pt-BR" ? "pt-BR" : "en",
@@ -162,9 +182,12 @@ export function runtimeStatus(state, reading, health, now = new Date()) {
       expiresAt,
     },
     sensor: {
-      status: sensorEnded ? "replace" : sensorStartedAt ? "active" : "unknown",
+      status: sensorStatus,
       startedAt: sensorStartedAt,
       expectedEndAt: sensorEndsAt,
+      warmupEndsAt: warmingUp ? isoTimestamp(state.warmupEndsAt) : null,
+      warmupTrackingEndsAt: warmingUp ? isoTimestamp(state.warmupTrackingEndsAt) : null,
+      warmupMinutesRemaining: warmingUp ? state.warmupMinutesRemaining : null,
     },
     tc001: { ...safeHealth.tc001 },
     sound: { ...safeHealth.sound },

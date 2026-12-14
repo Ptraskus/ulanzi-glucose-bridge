@@ -109,6 +109,7 @@ ${extractFunction(tray, "ConvertTo-UtcDate")}
 ${extractFunction(tray, "Update-GlucoseDisplay")}
 ${extractFunction(panel, "Get-UlanziPanelProperty")}
 ${extractFunction(panel, "ConvertTo-UlanziPanelDate")}
+${extractFunction(panel, "Format-UlanziPanelAge")}
 function Set-GlucoseDisplay { param($Text, $Color, [switch]$Simulated); $script:trayText = $Text }
 $fixtures = ${quote(JSON.stringify(fixtures))} | ConvertFrom-Json
 $results = @(foreach ($runtimeStatus in $fixtures) {

@@ -291,7 +291,7 @@ function Show-UlanziDiagnosticsDialog {
     }
 
     $setCheck = {
-        param([string]$Key, [string]$Text, [ValidateSet("ok", "warning", "error", "waiting")][string]$Level)
+        param([string]$Key, [string]$Text, [ValidateSet("ok", "warning", "error", "waiting", "warmup")][string]$Level)
         $label = $checkLabels[$Key]
         $levelText = switch ($Level) {
             "ok" { "OK" }
@@ -308,6 +308,7 @@ function Show-UlanziDiagnosticsDialog {
         }
         if ($label.Text -cne $displayText) { $label.Text = $displayText }
         & $setSemanticRole $label $semanticRole
+        if ($Level -eq "warmup") { $label.ForeColor = [Drawing.Color]::DarkOrange }
         $label.AccessibleDescription = "$levelText. $Text"
     }
 
@@ -372,7 +373,10 @@ function Show-UlanziDiagnosticsDialog {
         $readingTimestamp = & $getProperty $reading "timestamp" $null
         $expiresAt = $null
         try { $expiresAt = [DateTime]::Parse([string](& $getProperty $reading "expiresAt" "")).ToUniversalTime() } catch { }
-        if ($null -ne $readingTimestamp -and $null -ne $expiresAt -and [DateTime]::UtcNow -lt $expiresAt) {
+        $kind = & $getProperty $RuntimeStatus "kind" ""
+        $warmup = if ($kind -eq "sensor-warmup") { Get-UlanziWarmupPresentation -Sensor (& $getProperty $RuntimeStatus "sensor" $null) }
+        if ($null -ne $warmup) { & $setCheck "reading" $warmup.Detail "warmup" }
+        elseif ($kind -ne "sensor-warmup" -and $null -ne $readingTimestamp -and $null -ne $expiresAt -and [DateTime]::UtcNow -lt $expiresAt) {
             if ($simulated) { & $setCheck "reading" (Get-UlanziText -Key 'Demonstracao (dados simulados)') "warning" }
             else { & $setCheck "reading" (Get-UlanziText -Key 'Leitura valida e dentro do prazo') "ok" }
         }

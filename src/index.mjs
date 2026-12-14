@@ -8,10 +8,11 @@ import { getHelp, parseArgs, readConfig } from "./config.mjs";
 import { loadEnv } from "./env.mjs";
 import { BridgeError, safeErrorMessage } from "./errors.mjs";
 import { createLogger } from "./logger.mjs";
-import { buildDisplayState, isGlucoseDisplayState } from "./reading.mjs";
+import { buildDisplayState, isGlucoseDisplayState, observedReadingTime, readingAgeMs } from "./reading.mjs";
 import { createRuntimeHealth, runtimeStatus } from "./runtime-status.mjs";
 import { createSource } from "./source-factory.mjs";
 import { GlucoseAlarmTracker } from "./glucose-alarm.mjs";
+import { createWarmupCompletionStore, readManualSensorStart } from "./manual-sensor-start.mjs";
 
 export { runtimeStatus } from "./runtime-status.mjs";
 
@@ -554,21 +555,21 @@ export async function waitWithCommandPolling(
     if (signal?.aborted) return;
     const commandBudgetMs = deadline - Date.now();
     if (commandBudgetMs <= 0) return;
-    await processCommand(commandBudgetMs);
+    if (await processCommand(commandBudgetMs) === "refresh") return;
   }
 }
 
 export function buildCycleDisplayState(
   reading,
-  _sourceFailed,
+  sourceFailed,
   config,
   now = new Date(),
   sensorSession = null,
 ) {
-  const state = buildDisplayState(reading, config, now, sensorSession);
+  const state = buildDisplayState(reading, config, now, sensorSession, !sourceFailed);
   if (state.readingLifetimeMs !== null && state.readingLifetimeMs <= config.requestTimeoutMs) {
     // Se outro timeout puder cruzar o limite de validade, falhe fechado antes.
-    return buildDisplayState(null, config, now, sensorSession);
+    return buildDisplayState(null, config, now, sensorSession, false);
   }
   return state;
 }
@@ -644,6 +645,7 @@ export function nextCycleDelay(
       )
     : baseDelay;
   if (state) {
+    if (state.kind === "sensor-warmup") return Math.min(baseDelay, Math.max(1_000, state.lifetimeMs));
     const readingLifetimeMs = state.readingLifetimeMs ?? state.lifetimeMs;
     delay = Math.min(delay, Math.max(1_000, readingLifetimeMs - config.requestTimeoutMs));
     if (Number.isFinite(state.sensorEndsInMs) && state.sensorEndsInMs > 0) {
@@ -652,6 +654,13 @@ export function nextCycleDelay(
     if (state.kind === "replace-sensor") delay = Math.min(delay, 60_000);
   }
   return delay;
+}
+
+function latestSensorSession(automatic, manual) {
+  if (!manual) return automatic;
+  if (!automatic || automatic.startedAt > new Date() || manual.startedAt > automatic.startedAt) return manual;
+  if (manual.startedAt.getTime() === automatic.startedAt.getTime()) return { ...manual, confirmedByNightscout: true };
+  return automatic;
 }
 
 export function resolveAlarmStatePath(
@@ -714,11 +723,25 @@ export async function run(argv = process.argv.slice(2)) {
   }
 
   let lastReading = null;
-  let lastSensorSession = null;
+  let automaticSensorSession = null;
+  const readManual = () => config.source === "mock" ? null : readManualSensorStart(process.cwd());
+  const warmupCompletion = createWarmupCompletionStore(process.cwd(), config);
+  const selectSession = async (manual) => {
+    const session = latestSensorSession(automaticSensorSession, manual);
+    if (!session) return null;
+    let readingSeen = await warmupCompletion.has(session.startedAt);
+    const now = new Date();
+    if (!readingSeen && session.startedAt <= now && lastReading &&
+        observedReadingTime(lastReading) >= session.startedAt.getTime() &&
+        readingAgeMs(lastReading, now) < config.staleAfterMinutes * 60_000) {
+      await warmupCompletion.confirm(session.startedAt);
+      readingSeen = true;
+    }
+    return { ...session, readingSeen };
+  };
   let sensorSessionLookupFailed = false;
   let sourceFailures = 0;
   let stopRequested = false;
-  let state = buildCycleDisplayState(null, false, config, new Date());
   const stopController = new AbortController();
 
   const requestStop = () => {
@@ -737,9 +760,21 @@ export async function run(argv = process.argv.slice(2)) {
   });
 
   try {
-    await publishRuntimeStatus(state, lastReading, health, new Date());
     do {
       const cycleStartedAt = new Date();
+      let manualStart;
+      let lastSensorSession;
+      const refreshSession = async () => {
+        manualStart = await readManual();
+        lastSensorSession = await selectSession(manualStart);
+      };
+      await refreshSession();
+      const manualStartChanged = async () => {
+        const current = await readManual();
+        return current?.startedAt.getTime() !== manualStart?.startedAt.getTime() ||
+          current?.warmupMinutes !== manualStart?.warmupMinutes;
+      };
+      let state = buildCycleDisplayState(lastReading, health.source.state === "error", config, cycleStartedAt, lastSensorSession);
       health.bridge.nextCycleAt = null;
       health.bridge.cycleDeadlineAt = new Date(
         cycleStartedAt.getTime() + commandMaxAgeMs,
@@ -761,7 +796,7 @@ export async function run(argv = process.argv.slice(2)) {
         ]);
         if (hasSensorSession) {
           if (sensorSessionResult.status === "fulfilled") {
-            lastSensorSession = sensorSessionResult.value;
+            automaticSensorSession = sensorSessionResult.value;
             if (sensorSessionLookupFailed) {
               logger.info(tr("Nightscout sensor age lookup has recovered", "consulta da idade do sensor ao Nightscout foi recuperada"));
             }
@@ -775,6 +810,7 @@ export async function run(argv = process.argv.slice(2)) {
             sensorSessionLookupFailed = true;
           }
         }
+        await refreshSession();
         if (readingResult.status === "rejected") throw readingResult.reason;
         const receivedReading = readingResult.value;
         const clockObservedAt = new Date();
@@ -788,13 +824,12 @@ export async function run(argv = process.argv.slice(2)) {
             code: "FUTURE_READING",
           });
         }
-        if (
-          isRegressiveReading(
-            receivedReading,
-            lastReading,
-            alarmTracker?.lastReadingTimestampMs,
-          )
-        ) {
+        const activeSession = lastSensorSession && lastSensorSession.startedAt <= clockObservedAt;
+        const previousSensorReading = activeSession && lastReading &&
+          observedReadingTime(lastReading) < lastSensorSession.startedAt.getTime();
+        const persistedTimestamp = activeSession && (!lastSensorSession.readingSeen || previousSensorReading)
+          ? null : alarmTracker?.lastReadingTimestampMs;
+        if (isRegressiveReading(receivedReading, previousSensorReading ? null : lastReading, persistedTimestamp)) {
           throw new BridgeError(tr("the source returned a reading older than the last processed reading", "a fonte retornou uma leitura mais antiga que a já processada"), {
             code: "REGRESSIVE_READING",
           });
@@ -806,21 +841,27 @@ export async function run(argv = process.argv.slice(2)) {
             ? lastReading.firstReceivedAtMs
             : clockObservedAt.getTime();
         lastReading = receivedReading;
-        sourceFailures = 0;
-        const sourceCompletedAt = new Date();
-        health.source.state = "connected";
-        health.source.lastSuccessAt = sourceCompletedAt.toISOString();
-        health.source.consecutiveFailures = 0;
-        health.source.lastError = null;
+        lastSensorSession = await selectSession(manualStart);
         logger.info(tr("valid reading received from the source", "leitura valida recebida da fonte"));
       } catch (error) {
         if (stopRequested) return 0;
-        sourceFailed = true;
-        sourceFailures += 1;
-        health.source.state = "error";
-        health.source.consecutiveFailures = sourceFailures;
-        health.source.lastError = safeErrorMessage(error);
-        logger.error(tr("glucose source: {0}", "fonte de glicemia: {0}", [safeErrorMessage(error)]));
+        const expectedEmpty = error?.code === "NO_READING" &&
+          buildCycleDisplayState(lastReading, false, config, new Date(), lastSensorSession).kind === "sensor-warmup";
+        if (!expectedEmpty) {
+          sourceFailed = true;
+          sourceFailures += 1;
+          health.source.state = "error";
+          health.source.consecutiveFailures = sourceFailures;
+          health.source.lastError = safeErrorMessage(error);
+          logger.error(tr("glucose source: {0}", "fonte de glicemia: {0}", [safeErrorMessage(error)]));
+        }
+      }
+      if (!sourceFailed) {
+        sourceFailures = 0;
+        health.source.state = "connected";
+        health.source.lastSuccessAt = new Date().toISOString();
+        health.source.consecutiveFailures = 0;
+        health.source.lastError = null;
       }
 
       state = buildCycleDisplayState(
@@ -853,6 +894,7 @@ export async function run(argv = process.argv.slice(2)) {
         process.stdout.write(`${inspect(dryRunOutput(state, config), { depth: null, colors: false })}\n`);
       } else {
         let tc001Failed = false;
+        let activationChangedDuringPush = false;
         const previousTc001State = health.tc001.state;
         const pushStartedAt = new Date();
         health.tc001.state = "sending";
@@ -861,6 +903,7 @@ export async function run(argv = process.argv.slice(2)) {
         await publishRuntimeStatus(state, lastReading, health, pushStartedAt);
         try {
           await awtrix.prepareConnection(stopController.signal);
+          await refreshSession();
           state = buildCycleDisplayState(
             lastReading,
             sourceFailed,
@@ -870,6 +913,8 @@ export async function run(argv = process.argv.slice(2)) {
           );
           const pushedState = state;
           const mode = await awtrix.push(pushedState, stopController.signal);
+          activationChangedDuringPush = await manualStartChanged();
+          if (activationChangedDuringPush) await refreshSession();
           const confirmedAt = new Date();
           health.tc001.state = "confirmed";
           health.tc001.lastConfirmedAt = confirmedAt.toISOString();
@@ -895,6 +940,7 @@ export async function run(argv = process.argv.slice(2)) {
           restoredAlarmState = false;
         } catch (error) {
           if (stopRequested) return 0;
+          await refreshSession();
           state = buildCycleDisplayState(
             lastReading,
             sourceFailed,
@@ -911,7 +957,8 @@ export async function run(argv = process.argv.slice(2)) {
         }
         await publishRuntimeStatus(state, lastReading, health, new Date());
 
-        if (alarmTracker) {
+        if (activationChangedDuringPush && !stopRequested) continue;
+        if (alarmTracker && !(await manualStartChanged())) {
           await deliverPendingAlarm({
             tracker: alarmTracker,
             awtrix,
@@ -927,11 +974,14 @@ export async function run(argv = process.argv.slice(2)) {
       }
 
       if (config.once || stopRequested) return sourceFailed ? 1 : 0;
-      const delay = nextCycleDelay(config, sourceFailed, sourceFailures, state);
+      let delay = nextCycleDelay(config, sourceFailed, sourceFailures, state);
+      const untilActivationMs = lastSensorSession?.startedAt.getTime() - Date.now();
+      if (untilActivationMs > 0) delay = Math.min(delay, untilActivationMs);
       health.bridge.cycleDeadlineAt = null;
       health.bridge.nextCycleAt = new Date(Date.now() + delay).toISOString();
       await publishRuntimeStatus(state, lastReading, health, new Date());
       await waitWithCommandPolling(delay, stopController.signal, async (remainingMs) => {
+        if (await manualStartChanged()) return "refresh";
         if (alarmTracker) {
           const automaticController = new AbortController();
           const abortAutomatic = () => automaticController.abort();

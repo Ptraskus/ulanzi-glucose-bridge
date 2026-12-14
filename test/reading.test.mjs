@@ -163,6 +163,46 @@ test("leitura mais de cinco minutos no futuro não é mostrada", () => {
   assert.equal(state.ageMs, null);
 });
 
+test("an activation hides even a fresh extreme from the previous sensor, before and after warm-up", () => {
+  const settings = { ...config, sensor: { lifetimeDays: 0, warmupMinutes: 45 } };
+  const oldLow = reading(40, 1_000, "down");
+  const session = { startedAt: NOW };
+  const at = (ms) => new Date(NOW.getTime() + ms);
+  assert.equal(buildDisplayState(oldLow, settings, at(-500), session).kind, "low");
+  const initial = buildDisplayState(oldLow, settings, NOW, session);
+  assert.equal(initial.kind, "sensor-warmup");
+  assert.equal(initial.text, "AGUARDE 45m");
+  assert.equal(initial.textColor, "#FF8C00");
+  assert.equal(initial.readingLifetimeMs, null);
+  assert.equal(initial.trend, null);
+  assert.equal(buildDisplayState(oldLow, settings, at(45 * 60_000 - 1), session).lifetimeMs, 1);
+  assert.equal(buildDisplayState(oldLow, settings, at(45 * 60_000), session).kind, "unavailable");
+  const delayedStart = { startedAt: at(-75_000) };
+  const preStartSample = reading(200, 80_000);
+  const short = { ...settings, sensor: { warmupMinutes: 1 } };
+  assert.equal(buildDisplayState(preStartSample, short, NOW, delayedStart).kind, "unavailable");
+  const newHigh = reading(210, 0, "up");
+  assert.equal(buildDisplayState(newHigh, settings, NOW, session).kind, "high");
+  assert.equal(buildDisplayState(newHigh, settings, at(16 * 60_000), session).kind, "unavailable");
+});
+
+test("untimed sessions are bounded without a promised end time; the manual choice overrides the default", () => {
+  const settings = { ...config, language: "en", sensor: { lifetimeDays: 0, warmupMinutes: 60 } };
+  for (const [session, options] of [
+    [{ startedAt: NOW, source: "manual", warmupMinutes: null }, settings],
+    [{ startedAt: NOW, eventType: "Sensor Change" }, { ...settings, sensor: { lifetimeDays: 14, warmupMinutes: 0 } }],
+  ]) {
+    const state = buildDisplayState(null, options, NOW, session);
+    assert.equal(state.text, "WAIT");
+    assert.equal(state.warmupEndsAt, null);
+    assert.equal(state.warmupMinutesRemaining, null);
+    assert.equal(state.warmupTrackingEndsAt.getTime(), NOW.getTime() + 120 * 60_000);
+    assert.equal(buildDisplayState(null, options, state.warmupTrackingEndsAt, session).kind, "unavailable");
+    assert.equal(buildDisplayState(null, options, NOW, session, false).kind, "unavailable");
+    assert.equal(buildDisplayState(null, { ...options, source: "mock" }, NOW, session).kind, "unavailable");
+  }
+});
+
 test("texto final sempre usa somente ASCII", () => {
   const symbols = new Map([
     ["double-up", "^^"],

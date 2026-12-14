@@ -16,7 +16,7 @@ During device preparation, clicking the corresponding button opens documentation
 | --- | --- |
 | `.env` | Addresses and configuration. Although secrets are separated, this file remains private. |
 | `.secrets/vault.json` | Credentials protected by Windows DPAPI for the same Windows user. |
-| `.runtime/` | Operational state and rotating logs. |
+| `.runtime/` | Operational state, rotating logs, and local sensor activation information. A manual start records the time you entered and the optional warm-up duration; it is not uploaded to Nightscout or included in support reports. |
 | `.config-history/` | Valid configuration snapshots for recovery. |
 | `.updates/` | Installers downloaded after an explicit update action. |
 

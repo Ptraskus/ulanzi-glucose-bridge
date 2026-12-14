@@ -377,6 +377,7 @@ $lines = @(
     "POLL_INTERVAL_SECONDS=60",
     "STALE_AFTER_MINUTES=$staleMinutes",
     "SENSOR_LIFETIME_DAYS=$sensorLifetimeDays",
+    "SENSOR_WARMUP_MINUTES=0",
     "LOW_THRESHOLD_MGDL=$lowThreshold",
     "HIGH_THRESHOLD_MGDL=$highThreshold",
     "DISPLAY_UNITS=$displayUnits",
