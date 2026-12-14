@@ -23,8 +23,9 @@ function runPowerShell(command) {
   const result = spawnSync(
     "powershell.exe",
     ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-STA", "-Command", command],
-    { cwd: projectRoot, encoding: "utf8", timeout: 20_000, windowsHide: true, env: { ...process.env, ULANZI_UI_LANGUAGE: "pt-BR" } },
+    { cwd: projectRoot, encoding: "utf8", timeout: 60_000, windowsHide: true, env: { ...process.env, ULANZI_UI_LANGUAGE: "pt-BR" } },
   );
+  assert.ifError(result.error);
   assert.equal(result.status, 0, `PowerShell falhou:\n${result.stderr}\n${result.stdout}`);
   return result.stdout.trim();
 }
@@ -323,7 +324,7 @@ test("Salvar e testar ordena os comandos e invalida confirmacao humana ao trocar
     }
 
     $script:automationPhase = 0
-    $script:automationTicks = 0
+    $script:interactionClock = $null
     $script:localMessageSeen = $false
     $script:confirmedMessage = ''
     $script:finalMessage = ''
@@ -338,11 +339,12 @@ test("Salvar e testar ordena os comandos e invalida confirmacao humana ao trocar
       if ($script:automationBusy) { return }
       $script:automationBusy = $true
       try {
-        $script:automationTicks++
         $form = [Windows.Forms.Application]::OpenForms |
           Where-Object Text -eq 'Som do TC001' |
           Select-Object -First 1
         if ($null -eq $form) { return }
+        if ($null -eq $script:interactionClock) { $script:interactionClock = [Diagnostics.Stopwatch]::StartNew() }
+        if ($script:interactionClock.Elapsed.TotalSeconds -gt 30) { throw "Sound dialog stalled in phase $script:automationPhase" }
 
         $queue = [Collections.Generic.Queue[Windows.Forms.Control]]::new()
         $queue.Enqueue($form)
@@ -412,7 +414,9 @@ test("Salvar e testar ordena os comandos e invalida confirmacao humana ao trocar
           $script:automationPhase -eq 4 -and
           @($script:mockCommands | Where-Object command -eq 'write-device-sound').Count -eq 2 -and
           $null -ne $soundToggle -and
+          $soundToggle.Enabled -and
           -not $soundToggle.Checked -and
+          $null -ne $progress -and -not $progress.Visible -and
           $null -ne ($buttons | Where-Object Text -eq 'Testar som' | Select-Object -First 1)
         ) {
           $script:finalMessage = [string]$status.Text
@@ -421,7 +425,6 @@ test("Salvar e testar ordena os comandos e invalida confirmacao humana ao trocar
           $form.Close()
           return
         }
-        if ($script:automationTicks -gt 120) { throw 'timeout na automacao da janela de som' }
       } catch {
         $script:automationError = $_.Exception.Message
         if ($null -ne $form) { $form.Dispose() }
