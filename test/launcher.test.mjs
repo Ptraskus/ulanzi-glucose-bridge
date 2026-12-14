@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { copyFile, link, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -89,12 +89,8 @@ test("launcher respects PATH precedence with two Node installations and prefers 
   const portableDirectory = join(root, "runtime", "node");
   const createNode = async (directory) => {
     await mkdir(directory, { recursive: true });
-    try {
-      await link(process.execPath, join(directory, "node.exe"));
-    } catch (error) {
-      if (!["EXDEV", "EPERM", "EACCES", "ENOTSUP"].includes(error.code)) throw error;
-      await copyFile(process.execPath, join(directory, "node.exe"));
-    }
+    // A running Node process can keep a hard-linked fixture executable locked.
+    await copyFile(process.execPath, join(directory, "node.exe"));
   };
   try {
     await createNode(firstDirectory);
@@ -125,7 +121,7 @@ Write-Output $selectedNode.Source
       (await realpath(join(portableDirectory, "node.exe"))).toLowerCase(),
     );
   } finally {
-    await rm(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   }
 });
 
