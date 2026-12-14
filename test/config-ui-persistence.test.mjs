@@ -193,6 +193,12 @@ function Invoke-FirstOpening {
                 throw "a lista de perfis possui apenas $($profile.Items.Count) opcoes"
             }
             $script:initialProfileIndex = [int]$profile.SelectedIndex
+            $alarmToggle = @(Get-DescendantControls $located.Form | Where-Object {
+                $_ -is [Windows.Forms.CheckBox] -and $_.Text -eq (Get-UlanziText -Key 'Ativar alertas sonoros de glicemia')
+            })[0]
+            if (-not $alarmToggle.Checked -or $alarmToggle.Parent.Controls.Text -notcontains (Get-UlanziText -Key 'Demo.AlarmPreferences')) {
+                throw 'Demo settings must explain that the saved alarm preference applies only to real readings.'
+            }
             if ($script:initialProfileIndex -ne 1) {
                 throw "o perfil inicial deveria ser Normal (indice 1), mas era $script:initialProfileIndex"
             }
@@ -450,7 +456,7 @@ async function optionalFile(path) {
 }
 
 function environmentWithoutEditableOverrides() {
-  const editable = new Set(EDITABLE_CONFIG_KEYS.map((key) => key.toUpperCase()));
+  const editable = new Set([...EDITABLE_CONFIG_KEYS, "GLUCOSE_SOURCE"].map((key) => key.toUpperCase()));
   return Object.fromEntries(
     Object.entries(process.env).filter(([key]) => !editable.has(key.toUpperCase())),
   );

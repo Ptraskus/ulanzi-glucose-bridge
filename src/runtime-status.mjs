@@ -10,7 +10,10 @@ export function createRuntimeHealth({
   instanceId = `pid-${process.pid}`,
   startedAt = new Date(),
   alarmEnabled = false,
+  sourceMode = null,
 } = {}) {
+  const simulated = sourceMode === "mock";
+  const automaticAlarmsEnabled = alarmEnabled && !simulated;
   return {
     bridge: {
       instanceId,
@@ -19,6 +22,8 @@ export function createRuntimeHealth({
       cycleDeadlineAt: null,
     },
     source: {
+      mode: sourceMode,
+      simulated,
       state: "waiting",
       lastAttemptAt: null,
       lastSuccessAt: null,
@@ -40,8 +45,8 @@ export function createRuntimeHealth({
       lastError: null,
     },
     sound: {
-      enabled: alarmEnabled,
-      state: alarmEnabled ? "idle" : "disabled",
+      enabled: automaticAlarmsEnabled,
+      state: automaticAlarmsEnabled ? "idle" : "disabled",
       pendingKind: null,
       pendingAttempts: 0,
       pendingMaxAttempts: 0,

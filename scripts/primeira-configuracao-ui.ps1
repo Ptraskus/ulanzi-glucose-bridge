@@ -613,7 +613,7 @@ function Show-UlanziFirstRunWizard {
     $mockRadio.Location = [Drawing.Point]::new(18, 252)
     $mockRadio.Size = [Drawing.Size]::new(350, 28)
     $pages[2].Controls.Add($mockRadio)
-    $pages[2].Controls.Add((New-UlanziWizardLabel -Text (Get-UlanziText -Key 'Mostra 112 mg/dL simulado e ficara identificado como DEMONSTRACAO. Nao use para acompanhamento real.') -X 42 -Y 282 -Width 650 -Height 40))
+    $pages[2].Controls.Add((New-UlanziWizardLabel -Text (Get-UlanziText -Key 'Demo.WizardSourceDescription') -X 42 -Y 282 -Width 650 -Height 40))
     $sourcePreparationHelpLink = New-UlanziWizardHelpLink -Text (Get-UlanziText -Key 'Ainda nao tenho uma fonte pronta') -X 18 -Y 338 -Width 280
     $sourcePreparationHelpLink.Name = "sourcePreparationHelpLink"
     $pages[2].Controls.Add($sourcePreparationHelpLink)
@@ -784,7 +784,8 @@ function Show-UlanziFirstRunWizard {
         $alarmEnabledBox.Checked = $InitialSettings.GLUCOSE_ALARM_ENABLED
     }
     $pages[5].Controls.Add($alarmEnabledBox)
-    $pages[5].Controls.Add((New-UlanziWizardLabel -Text (Get-UlanziText -Key 'As regras sonoras pre-selecionadas so terao efeito depois de ativar esta opcao.') -X 28 -Y 316 -Width 640 -Height 34))
+    $alarmHelp = New-UlanziWizardLabel -Text "" -X 28 -Y 316 -Width 640 -Height 34
+    $pages[5].Controls.Add($alarmHelp)
 
     # Page 7: review.
     $pages[6].Controls.Add((New-UlanziWizardLabel -Text (Get-UlanziText -Key 'Revisar, salvar e ativar') -X 4 -Y 5 -Width 680 -Height 32 -Bold))
@@ -891,7 +892,7 @@ function Show-UlanziFirstRunWizard {
         $awtrixCredential = if ([string]::IsNullOrWhiteSpace($awtrixUserBox.Text)) { (Get-UlanziText -Key 'Autenticacao desativada') } else { (Get-UlanziText -Key 'Usuario e senha protegidos') }
         $sensorLifetimeDays = & $getSensorLifetimeDays
         $sensorLifetimeDescription = if ($null -eq $sensorLifetimeDays) { (Get-UlanziText -Key 'Nao escolhida') } elseif ($sensorLifetimeDays -eq 0) { (Get-UlanziText -Key 'Desativada') } else { (Get-UlanziText -Key '{0} dias' -Arguments @(($sensorLifetimeDays))) }
-        $alarmStatus = if ($alarmEnabledBox.Checked) { (Get-UlanziText -Key 'ATIVADOS') } else { (Get-UlanziText -Key 'DESATIVADOS - o TC001 nao emitira alertas de glicemia') }
+        $alarmStatus = if ($source -eq "mock") { (Get-UlanziText -Key 'Demo.AutomaticAlarmsOff') } elseif ($alarmEnabledBox.Checked) { (Get-UlanziText -Key 'ATIVADOS') } else { (Get-UlanziText -Key 'DESATIVADOS - o TC001 nao emitira alertas de glicemia') }
         $reviewBox.Text = @(
             (Get-UlanziText -Key 'Fonte: {0}' -Arguments @(($sourceDescription))),
             (Get-UlanziText -Key 'Endereco da fonte: {0}' -Arguments @(($sourceAddress))),
@@ -906,11 +907,11 @@ function Show-UlanziFirstRunWizard {
             (Get-UlanziText -Key 'Dado antigo: {0} minutos' -Arguments @($staleBox.Value)),
             (Get-UlanziText -Key 'Duracao do sensor: {0}' -Arguments @(($sensorLifetimeDescription))),
             (Get-UlanziText -Key 'Alarmes sonoros: {0}' -Arguments @(($alarmStatus)))
-            if ($null -eq $InitialSettings) {
+            if ($null -eq $InitialSettings -and $source -ne "mock") {
                 Get-UlanziText -Key 'Setas de queda: para baixo ou diagonal abaixo de 90 mg/dL (quando os alarmes estiverem ativados)'
             }
         ) -join [Environment]::NewLine
-        $alarmReviewWarning.Visible = -not $alarmEnabledBox.Checked
+        $alarmReviewWarning.Visible = -not $alarmEnabledBox.Checked -and $source -ne "mock"
     }
     $showStep = {
         param([int]$Step)
@@ -924,6 +925,12 @@ function Show-UlanziFirstRunWizard {
         $statusLabel.Text = ""
         if ($Step -eq 1) { & $refreshAwtrixPreparation }
         if ($Step -eq 3) { & $refreshSourcePanel }
+        if ($Step -eq 5) {
+            $alarmEnabledBox.Enabled = (& $getSource) -ne "mock"
+            $alarmHelp.Text = if ($alarmEnabledBox.Enabled) {
+                Get-UlanziText -Key 'As regras sonoras pre-selecionadas so terao efeito depois de ativar esta opcao.'
+            } else { Get-UlanziText -Key 'Demo.AutomaticAlarmsOff' }
+        }
         if ($Step -eq 6) { & $refreshReview }
     }
 

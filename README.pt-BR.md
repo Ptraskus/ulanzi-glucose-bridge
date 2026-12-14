@@ -112,6 +112,10 @@ A leitura em mg/dL usa inteiros; mmol/L usa uma casa decimal. **Os limites visua
 
 O painel reúne Início, Alertas, Tela e sensor, Conexões e Suporte. **Salvar e aplicar** valida e grava as alterações; até três configurações válidas são preservadas para recuperação. Para mudar endereços ou credenciais, refaça a configuração por Conexões.
 
+Abrir o assistente em uma instalação que já funciona mantém a conexão e os avisos do Windows ativos até você salvar. Se o aplicativo iniciar com uma configuração inválida, abra **Suporte → Atualizações e recuperação** e restaure uma cópia válida. O aplicativo verifica os ajustes restaurados e inicia a ponte sem precisar ser reaberto.
+
+Na demonstração, o Windows identifica as leituras como simuladas. O AWTRIX NG mostra **DEMO** fixo ao lado do valor de exemplo; o AWTRIX 3 mostra **DEMO** em vez de um número. A simulação não dispara alertas automáticos de glicemia no relógio ou no computador. O teste manual de som continua disponível, e os ajustes de alerta voltam a valer ao selecionar uma fonte real.
+
 `SEM DADO` indica leitura indisponível ou vencida. A estimativa opcional `TROCAR` depende de um evento `Sensor Start`/`Sensor Change` no Nightscout e da duração que você configurar. Ela não representa um aviso de término enviado pelo próprio sensor. Sem esse evento, a glicemia continua funcionando, mas não há estimativa de término. Com a opção desligada, a ponte nem consulta esses eventos. Uma leitura baixa ou alta ainda válida tem prioridade sobre `TROCAR`, que não dispara o som de falta de dados. Os alarmes são opcionais, e os limites de som são independentes das cores. Confirme fisicamente os LEDs e o buzzer nos testes.
 
 Veja a referência completa em [.env.example](.env.example) e no [README em inglês](README.md). Para uso normal, prefira o assistente em vez de editar os arquivos.

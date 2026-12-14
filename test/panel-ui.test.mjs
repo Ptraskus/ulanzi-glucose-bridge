@@ -174,6 +174,90 @@ test("the panel hides an expired reading independently of the next bridge update
   assert.deepEqual(JSON.parse(output), { freshVisible: true, expiredHidden: true, legacyHidden: true });
 });
 
+test("switching simulation on and off labels the panel, widget, menu and tray icon", () => {
+  const result = runPowerShell(`
+    $ErrorActionPreference = 'Stop'
+    . ${psQuote(join(projectRoot, "scripts", "ui-theme.ps1"))}
+    . ${psQuote(join(projectRoot, "scripts", "painel-ui.ps1"))}
+    [void](Set-UlanziLanguage -Language 'en')
+    $tree = [Management.Automation.Language.Parser]::ParseFile(${psQuote(join(projectRoot, "scripts", "iniciar-bandeja.ps1"))}, [ref]$null, [ref]$null)
+    foreach ($name in 'Get-StatusProperty','ConvertTo-UtcDate','Set-GlucoseDisplay','Update-GlucoseDisplay','Get-OverallTrayStatus','Set-TrayStatus','Update-WindowsFallbackNotifications') {
+      $definition = $tree.Find({param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name}, $false)
+      . ([scriptblock]::Create($definition.Extent.Text))
+    }
+    function Get-BridgeResponsiveness { @{ Responsive=$true; Busy=$false; Text='test' } }
+    function New-TrendIcon { param($Symbol,$Color); $script:symbol = $Symbol; return [Drawing.SystemIcons]::Information.Clone() }
+    function Invoke-WindowsFallbackSound { $script:fallbackCount++ }
+    function Show-TrayBalloon {}
+    function Start-UlanziConfigEditorOperation { throw 'Skip configuration I/O' }
+    function Get-Labels($control) {
+      if ($control -is [Windows.Forms.Label]) { $control.Text }
+      foreach ($child in $control.Controls) { Get-Labels $child }
+    }
+    $script:pollInterval = 60
+    $script:lastDisplaySignature = $null
+    $script:dynamicIcon = $null
+    $script:windowsFallbackEnabled = $true
+    $script:windowsNotificationDelayMinutes = 1
+    $script:lastFallbackAlarmFingerprint = $null
+    $script:failureStartedAt = @{}
+    $script:failureNotified = @{}
+    $script:fallbackCount = 0
+    $widget = [Windows.Forms.Form]::new()
+    $glucoseLabel = [Windows.Forms.Label]::new()
+    $glucoseItem = [Windows.Forms.ToolStripMenuItem]::new()
+    $statusItem = [Windows.Forms.ToolStripMenuItem]::new()
+    $notifyIcon = [Windows.Forms.NotifyIcon]::new()
+    $now = [DateTime]::UtcNow.ToString('o')
+    $script:sample = @{
+      version=2; status='active'; kind='low'; healthStatus='active'; text='64 v'; trend='down'; textColor='#FF0000'
+      reading=@{timestamp=$now;expiresAt=[DateTime]::UtcNow.AddMinutes(5).ToString('o')}
+      source=@{simulated=$false;state='connected'};tc001=@{state='confirmed';lastConfirmedReadingTimestamp=$now}
+    }
+    $noop = {}
+    $emptyProfile = Join-Path ([IO.Path]::GetTempPath()) ('panel-' + [guid]::NewGuid().ToString('N'))
+    $controller = New-UlanziControlPanel -ProjectRoot ${psQuote(projectRoot)} -PreferenceRoot $emptyProfile -EnvPath (Join-Path $emptyProfile 'absent.env') -ReadStatus { $script:sample } -BridgeHealth { @{Responsive=$true} } -OpenSettings $noop -OpenVolume $noop -RequestSoundTest $noop -OpenDiagnostics $noop -OpenMaintenance $noop -OpenNightscout $noop -OpenFolder $noop -RestartBridge $noop -ToggleWidget $noop -GetWidgetVisible {$false}
+    try {
+      $checks = foreach ($mock in $true,$false) {
+        $script:sample.source.simulated = $mock
+        Update-GlucoseDisplay -Status $script:sample
+        $summary = Get-OverallTrayStatus -Status $script:sample
+        Set-TrayStatus -Status $summary.Text -Healthy $summary.Healthy
+        & $controller.Refresh
+        $labels = @(Get-Labels $controller.Form)
+        $script:sample.sound = @{enabled=$true;state='error';pendingKind='low'}
+        Update-WindowsFallbackNotifications -Status $script:sample
+        $script:sample.Remove('sound')
+        @{
+          windowDemo = ($controller.Form.Text -like 'DEMO*' -and $widget.Text -like 'DEMO*')
+          widgetDemo = ($glucoseLabel.Text -eq 'DEMO 64' -and $glucoseLabel.ForeColor.R -ne 255)
+          menuDemo = ($glucoseItem.Text -like '*DEMO 64*' -and $notifyIcon.Text -like '*DEMO*')
+          demoIcon = ($script:symbol -eq 'D')
+          demoCard = ($labels -contains 'DEMO 64 mg/dL' -and $labels -contains 'DEMO | Simulated data')
+          demoAlarms = ($labels -contains (Get-UlanziText -Key 'Demo.AutomaticAlarmsOff'))
+          fallbackCount = $script:fallbackCount
+          realCard = ($labels -contains '64 v mg/dL' -and $labels -contains 'Everything is working')
+        }
+      }
+      ConvertTo-Json -InputObject @($checks) -Compress
+    } finally {
+      & $controller.Dispose
+      $notifyIcon.Dispose()
+      if ($script:dynamicIcon) { $script:dynamicIcon.Dispose() }
+      $statusItem.Dispose(); $glucoseItem.Dispose(); $glucoseLabel.Dispose(); $widget.Dispose()
+    }
+  `);
+  const [demo, real] = JSON.parse(result);
+  for (const field of ["windowDemo", "widgetDemo", "menuDemo", "demoIcon", "demoCard", "demoAlarms"]) {
+    assert.equal(demo[field], true, field);
+    assert.equal(real[field], false, field);
+  }
+  assert.equal(demo.realCard, false);
+  assert.equal(real.realCard, true);
+  assert.equal(demo.fallbackCount, 0);
+  assert.equal(real.fallbackCount, 1);
+});
+
 test("painel e modeless, singleton e devolve um controller completo", () => {
   const showPanel = sourceBetween(trayScript, "function Show-UlanziControlPanel {", "$testSoundItem.add_Click({");
   const existingControllerCheck = showPanel.indexOf("if ($null -ne $script:controlPanelController)");

@@ -123,6 +123,19 @@ test("status e relatorio removem texto do visor, glicemia e segredos em profundi
   for (const secret of SECRET_VALUES) assert.equal(serialized.includes(secret), false, secret);
 });
 
+test("support distinguishes the running source from configuration without exporting arbitrary metadata", () => {
+  for (const simulated of [true, false, undefined, "private text", { arbitrary: "private text" }]) {
+    const report = buildSupportReport({
+      config: { source: "nightscout" },
+      status: { source: { state: "connected", simulated, mode: "private text" } },
+    });
+    assert.equal(report.configuration.source, "nightscout");
+    const expected = { state: "connected" };
+    if (typeof simulated === "boolean") expected.simulated = simulated;
+    assert.deepEqual(report.status.source, expected);
+  }
+});
+
 test("relatorio higieniza JSON legado, BG e cabecalhos terminados em Auth", () => {
   const legacyContent = [
     '{"reading":{"value":187,"trend":"flat"}}',

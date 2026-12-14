@@ -361,8 +361,10 @@ function Show-UlanziDiagnosticsDialog {
         }
         & $setCheck "bridge" (Get-UlanziText -Key 'Em execucao e publicando status') "ok"
         $source = & $getProperty $RuntimeStatus "source" $null
+        $simulated = (& $getProperty $source "simulated" $false) -eq $true
         $sourceState = [string](& $getProperty $source "state" "waiting")
-        if ($sourceState -eq "connected") { & $setCheck "source" (Get-UlanziText -Key 'Conexao confirmada') "ok" }
+        if ($simulated) { & $setCheck "source" (Get-UlanziText -Key 'Demonstracao (dados simulados)') "warning" }
+        elseif ($sourceState -eq "connected") { & $setCheck "source" (Get-UlanziText -Key 'Conexao confirmada') "ok" }
         elseif ($sourceState -eq "error") { & $setCheck "source" ([string](& $getProperty $source "lastError" (Get-UlanziText -Key 'Falha de conexao'))) "error" }
         else { & $setCheck "source" (Get-UlanziText -Key 'Consulta em andamento') "waiting" }
 
@@ -370,7 +372,10 @@ function Show-UlanziDiagnosticsDialog {
         $readingTimestamp = & $getProperty $reading "timestamp" $null
         $expiresAt = $null
         try { $expiresAt = [DateTime]::Parse([string](& $getProperty $reading "expiresAt" "")).ToUniversalTime() } catch { }
-        if ($null -ne $readingTimestamp -and $null -ne $expiresAt -and [DateTime]::UtcNow -lt $expiresAt) { & $setCheck "reading" (Get-UlanziText -Key 'Leitura valida e dentro do prazo') "ok" }
+        if ($null -ne $readingTimestamp -and $null -ne $expiresAt -and [DateTime]::UtcNow -lt $expiresAt) {
+            if ($simulated) { & $setCheck "reading" (Get-UlanziText -Key 'Demonstracao (dados simulados)') "warning" }
+            else { & $setCheck "reading" (Get-UlanziText -Key 'Leitura valida e dentro do prazo') "ok" }
+        }
         else { & $setCheck "reading" (Get-UlanziText -Key 'Sem leitura recente') "error" }
 
         $clock = & $getProperty $RuntimeStatus "clock" $null
@@ -419,9 +424,13 @@ function Show-UlanziDiagnosticsDialog {
         & $setProgress $true "determinate" 85 (Get-UlanziText -Key 'Confirmando o que apareceu no visor do TC001.')
         $runtimeStatus = & $ReadStatus
         & $updateFromStatus $runtimeStatus
+        $source = & $getProperty $runtimeStatus "source" $null
+        $displayQuestion = if ((& $getProperty $source "simulated" $false) -eq $true) {
+            Get-UlanziText -Key 'Demo.ConfirmDisplay'
+        } else { Get-UlanziText -Key 'O TC001 esta mostrando a leitura atual do Ulanzi Glucose?' }
         $displayAnswer = Show-UlanziOwnedMessageBox `
             -Owner $form `
-            -Text (Get-UlanziText -Key 'O TC001 esta mostrando a leitura atual do Ulanzi Glucose?') `
+            -Text $displayQuestion `
             -Caption (Get-UlanziText -Key 'Confirmar visor') `
             -Buttons ([Windows.Forms.MessageBoxButtons]::YesNo) `
             -Icon ([Windows.Forms.MessageBoxIcon]::Question)

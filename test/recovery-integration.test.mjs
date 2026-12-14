@@ -17,11 +17,11 @@ test("runtime rebuilds an expired reading after discovery instead of sending sta
   try {
     process.chdir(directory);
     Object.assign(process.env, {
-      APP_LANGUAGE: "en", GLUCOSE_SOURCE: "mock", AWTRIX_HOST: "http://my-clock.local",
+      APP_LANGUAGE: "en", GLUCOSE_SOURCE: "json", JSON_SOURCE_URL: "https://source.test/reading", JSON_SOURCE_TOKEN: "", AWTRIX_HOST: "http://my-clock.local",
       AWTRIX_API: "auto", AWTRIX_USERNAME: "", AWTRIX_PASSWORD: "",
       GLUCOSE_ALARM_ENABLED: "false", SENSOR_LIFETIME_DAYS: "0",
       STALE_AFTER_MINUTES: "2", REQUEST_TIMEOUT_SECONDS: "2",
-      MOCK_AGE_MINUTES: "1.8", LOG_LEVEL: "error",
+      LOG_LEVEL: "error",
       ULANZI_STATUS_FILE: "", ULANZI_STOP_FILE: "", ULANZI_COMMAND_FILE: "",
     });
     globalThis.Date = class extends OriginalDate {
@@ -33,6 +33,9 @@ test("runtime rebuilds an expired reading after discovery instead of sending sta
       return prepare.call(this, signal);
     });
     t.mock.method(globalThis, "fetch", async (url, options) => {
+      if (new URL(url).hostname === "source.test") {
+        return Response.json({ valueMgDl: 112, trend: "flat", timestamp: now - 108_000 });
+      }
       if (new URL(url).hostname === "my-clock.local") throw new TypeError("fetch failed");
       if (new URL(url).pathname === "/api/v1/device") {
         now += 15_000;
@@ -41,7 +44,7 @@ test("runtime rebuilds an expired reading after discovery instead of sending sta
       writes.push({ path: new URL(url).pathname, body: JSON.parse(options.body) });
       return Response.json({ ok: true });
     });
-    assert.equal(await run(["--source=mock", "--once"]), 0);
+    assert.equal(await run(["--source=json", "--once"]), 0);
     const display = writes.filter(({ path }) => path.includes("/apps/pushed/"));
     assert.equal(display.length, 1);
     assert.equal(display[0].body.text, "NO DATA");

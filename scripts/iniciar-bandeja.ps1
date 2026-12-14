@@ -70,6 +70,7 @@ $script:nextRestart = [DateTime]::MinValue
 $script:widgetVisible = $true
 $script:dynamicIcon = $null
 $script:lastDisplaySignature = $null
+$script:displaySimulated = $false
 $script:bridgeInstanceId = $null
 $script:bridgeStartedAt = [DateTime]::MinValue
 $script:lastRuntimeStatus = $null
@@ -101,8 +102,8 @@ $script:configurationMessage = (Get-UlanziText -Key 'Verificando a configuracao 
 $script:configurationCheckOperation = $null
 $script:configurationCheckDeadline = [DateTime]::MinValue
 $script:configurationCheckReason = "startup"
+$script:queuedConfigurationCheckReason = $null
 $script:firstRunProcess = $null
-$script:setupStateBeforeWizard = $null
 $script:firstRunOutputTask = $null
 $script:firstRunErrorTask = $null
 
@@ -529,13 +530,22 @@ function Read-RuntimeStatus {
 function Set-GlucoseDisplay {
     param(
         [Parameter(Mandatory = $true)][string]$Text,
-        [Parameter(Mandatory = $true)][string]$Color
+        [Parameter(Mandatory = $true)][string]$Color,
+        [switch]$Simulated
     )
 
+    $script:displaySimulated = [bool]$Simulated
+    if ($Simulated) {
+        $Text = "DEMO $Text"
+        $Color = "#599BD9"
+    }
     $displaySignature = @($Text, $Color) -join '|'
     if ($script:lastDisplaySignature -eq $displaySignature) { return }
     $script:lastDisplaySignature = $displaySignature
     $glucoseLabel.Text = $Text
+    $widget.Width = if ($Simulated) { [Math]::Max(118, [Windows.Forms.TextRenderer]::MeasureText($Text, $glucoseLabel.Font).Width + 12) } else { 118 }
+    $windowTitle = Get-UlanziText -Key 'Ulanzi Glucose - Glicemia'
+    $widget.Text = if ($Simulated) { "DEMO | $windowTitle" } else { $windowTitle }
     try {
         $glucoseLabel.ForeColor = [Drawing.ColorTranslator]::FromHtml($Color)
     } catch {
@@ -543,7 +553,9 @@ function Set-GlucoseDisplay {
     }
     $glucoseItem.Text = (Get-UlanziText -Key 'Glicemia: {0}' -Arguments @(($Text)))
 
-    $symbol = if ($Text -eq (Get-UlanziText -Key 'SEM DADO')) {
+    $symbol = if ($Simulated) {
+        "D"
+    } elseif ($Text -eq (Get-UlanziText -Key 'SEM DADO')) {
         "!"
     } elseif ($Text -eq (Get-UlanziText -Key 'TROCAR')) {
         "T"
@@ -613,10 +625,12 @@ function Update-GlucoseDisplay {
         return
     }
     try {
+        $source = Get-StatusProperty -Object $Status -Name "source"
+        $simulated = (Get-StatusProperty -Object $source -Name "simulated" -DefaultValue $false) -eq $true
         $kind = [string](Get-StatusProperty -Object $Status -Name "kind" -DefaultValue "unavailable")
         if ($kind -eq "replace-sensor") {
             $replaceColor = [string](Get-StatusProperty -Object $Status -Name "textColor" -DefaultValue "#FF3131")
-            Set-GlucoseDisplay -Text (Get-UlanziText -Key 'TROCAR') -Color $replaceColor
+            Set-GlucoseDisplay -Text (Get-UlanziText -Key 'TROCAR') -Color $replaceColor -Simulated:$simulated
             return
         }
         $reading = Get-StatusProperty -Object $Status -Name "reading"
@@ -629,12 +643,16 @@ function Update-GlucoseDisplay {
             [string](Get-StatusProperty -Object $Status -Name "status" -DefaultValue "unavailable") -ne "active" -or
             ($null -ne $expiresAt -and [DateTime]::UtcNow -ge $expiresAt)
         ) {
-            Set-GlucoseDisplay -Text (Get-UlanziText -Key 'SEM DADO') -Color "#FF3131"
+            Set-GlucoseDisplay -Text (Get-UlanziText -Key 'SEM DADO') -Color "#FF3131" -Simulated:$simulated
             return
         }
         $value = ([string](Get-StatusProperty -Object $Status -Name "text" -DefaultValue "") -split ' ')[0]
         if ([string]::IsNullOrWhiteSpace($value)) {
-            Set-GlucoseDisplay -Text (Get-UlanziText -Key 'SEM DADO') -Color "#FF3131"
+            Set-GlucoseDisplay -Text (Get-UlanziText -Key 'SEM DADO') -Color "#FF3131" -Simulated:$simulated
+            return
+        }
+        if ($simulated) {
+            Set-GlucoseDisplay -Text $value -Color "#599BD9" -Simulated
             return
         }
         $arrow = switch ([string](Get-StatusProperty -Object $Status -Name "trend" -DefaultValue "unknown")) {
@@ -822,6 +840,10 @@ function Update-StatusDetails {
         }
     }
 
+    if ((Get-StatusProperty -Object $source -Name "simulated" -DefaultValue $false) -eq $true) {
+        $sourceItem.Text = Get-UlanziText -Key 'Demo.Source'
+        $soundItem.Text = Get-UlanziText -Key 'Demo.AutomaticAlarmsOff'
+    }
     $deviceSound = Get-StatusProperty -Object $Status -Name "deviceSound"
     $deviceSoundState = [string](Get-StatusProperty -Object $deviceSound -Name "state" -DefaultValue "unknown")
     $deviceSoundMode = [string](Get-StatusProperty -Object $deviceSound -Name "mode" -DefaultValue "")
@@ -973,6 +995,9 @@ function Get-OverallTrayStatus {
     if ($sourceState -eq "connecting") { return [pscustomobject]@{ Text = (Get-UlanziText -Key 'consultando fonte'); Healthy = $true } }
     if ($tc001State -eq "sending") { return [pscustomobject]@{ Text = (Get-UlanziText -Key 'atualizando TC001'); Healthy = $true } }
     if ($soundState -eq "pending") { return [pscustomobject]@{ Text = (Get-UlanziText -Key 'alarme pendente'); Healthy = $false } }
+    if ((Get-StatusProperty -Object $source -Name "simulated" -DefaultValue $false) -eq $true) {
+        return [pscustomobject]@{ Text = (Get-UlanziText -Key 'Demo.Source'); Healthy = $true }
+    }
     return [pscustomobject]@{ Text = (Get-UlanziText -Key 'operando normalmente'); Healthy = $true }
 }
 
@@ -982,8 +1007,9 @@ function Set-TrayStatus {
         [Parameter(Mandatory = $true)][bool]$Healthy
     )
 
+    if ($script:displaySimulated) { $Status = "DEMO | $Status" }
     $statusItem.Text = "Status: $Status"
-    if (-not $Healthy) {
+    if (-not $Healthy -and -not $script:displaySimulated) {
         $notifyIcon.Icon = [Drawing.SystemIcons]::Error
     } elseif ($null -ne $script:dynamicIcon) {
         $notifyIcon.Icon = $script:dynamicIcon
@@ -1089,6 +1115,10 @@ function Update-WindowsFallbackNotifications {
     }
 
     if (-not $bridgeResponsive) { return }
+    if ((Get-StatusProperty -Object $source -Name "simulated" -DefaultValue $false) -eq $true) {
+        $script:lastFallbackAlarmFingerprint = $null
+        return
+    }
     $sound = Get-StatusProperty -Object $Status -Name "sound"
     $soundState = [string](Get-StatusProperty -Object $sound -Name "state" -DefaultValue "idle")
     $alarmEnabled = (Get-StatusProperty -Object $sound -Name "enabled" -DefaultValue $false) -eq $true
@@ -1232,6 +1262,12 @@ function Update-SoundTestRequest {
 }
 
 function Get-UlanziSetupState {
+    if ($script:configurationState -eq "required" -and $null -ne $script:firstRunProcess) {
+        return [pscustomobject]@{
+            State = "configuring"
+            Message = (Get-UlanziText -Key 'O assistente esta aberto. Conclua as etapas ou feche para continuar depois.')
+        }
+    }
     return [pscustomobject]@{
         State = [string]$script:configurationState
         Message = [string]$script:configurationMessage
@@ -1298,13 +1334,21 @@ function Set-UlanziConfigurationRequired {
 
 function Start-UlanziConfigurationCheck {
     param(
-        [Parameter(Mandatory = $false)][ValidateSet("startup", "first-run", "recovery")][string]$Reason = "startup"
+        [Parameter(Mandatory = $false)][ValidateSet("startup", "first-run", "recovery", "restoration")][string]$Reason = "startup"
     )
 
-    if ($null -ne $script:configurationCheckOperation) { return $false }
+    if ($null -ne $script:configurationCheckOperation) {
+        if ($Reason -in @("first-run", "restoration")) {
+            # A recovery check may have read the old files before setup or restore committed.
+            $script:queuedConfigurationCheckReason = $Reason
+            return $true
+        }
+        return $false
+    }
     $script:configurationState = "checking"
     $script:configurationMessage = switch ($Reason) {
         "first-run" { (Get-UlanziText -Key 'Conferindo a configuracao que acabou de ser salva...') }
+        "restoration" { (Get-UlanziText -Key 'Conferindo a configuracao que acabou de ser salva...') }
         "recovery" { (Get-UlanziText -Key 'Conferindo a configuracao antes de recuperar a conexao...') }
         default { (Get-UlanziText -Key 'Verificando a configuracao inicial...') }
     }
@@ -1358,12 +1402,18 @@ function Complete-UlanziConfigurationCheck {
         } else {
             (Get-UlanziText -Key 'A configuracao inicial ainda nao foi concluida.')
         }
-        Set-UlanziConfigurationRequired -Message $message
     } finally {
         if ($null -ne $operation) { Stop-UlanziConfigEditorOperation -Operation $operation }
     }
 
+    if ($null -ne $script:queuedConfigurationCheckReason) {
+        $nextReason = $script:queuedConfigurationCheckReason
+        $script:queuedConfigurationCheckReason = $null
+        [void](Start-UlanziConfigurationCheck -Reason $nextReason)
+        return
+    }
     if (-not $configurationReady) {
+        Set-UlanziConfigurationRequired -Message $message
         switch ($reason) {
             "first-run" {
                 Show-TrayBalloon -Text (Get-UlanziText -Key 'A configuracao nao foi concluida. O aplicativo permanecera parado ate voce escolher Configurar agora.') -Icon ([Windows.Forms.ToolTipIcon]::Info)
@@ -1386,6 +1436,7 @@ function Complete-UlanziConfigurationCheck {
     $restartReason = switch ($reason) {
         "first-run" { "configuration" }
         "recovery" { "recovery" }
+        "restoration" { "restoration" }
         default { "startup" }
     }
     $completionMessage = if ($reason -eq "first-run") {
@@ -1393,10 +1444,23 @@ function Complete-UlanziConfigurationCheck {
     } else {
         ""
     }
-    [void](Request-BridgeRestart `
-        -Reason $restartReason `
-        -CompletionMessage $completionMessage `
-        -ConfirmConfigurationLoad:($reason -eq "first-run"))
+    $confirmLoad = $reason -in @("first-run", "restoration")
+    if ($confirmLoad -and $script:bridgeRestartPhase -in @("stopping", "forcing-stop", "starting")) {
+        # The replacement has not started yet; it will load the newly validated files.
+        $script:bridgeRestartReason = $restartReason
+        $script:bridgeRestartCompletionMessage = $completionMessage
+        $script:bridgeRestartRequiresConfigConfirmation = $true
+        $timer.Interval = 250
+    } else {
+        if ($confirmLoad -and $script:bridgeRestartPhase -eq "awaiting-status") {
+            # A recovery worker started before the commit cannot confirm these settings.
+            Reset-BridgeRestartState
+        }
+        [void](Request-BridgeRestart `
+            -Reason $restartReason `
+            -CompletionMessage $completionMessage `
+            -ConfirmConfigurationLoad:$confirmLoad)
+    }
     if ($reason -eq "first-run") { Show-UlanziControlPanel }
     if ($null -ne $script:controlPanelController) {
         try { & $script:controlPanelController.Refresh } catch { }
@@ -1410,10 +1474,7 @@ function Start-UlanziFirstRunConfiguration {
         return $false
     }
 
-    $script:setupStateBeforeWizard = Get-UlanziSetupState
     $script:configurationDialogOpen = $true
-    $script:configurationState = "configuring"
-    $script:configurationMessage = (Get-UlanziText -Key 'O assistente esta aberto. Conclua as etapas ou feche para continuar depois.')
     $firstRunItem.Enabled = $false
     $configureItem.Enabled = $false
     $restartItem.Enabled = $false
@@ -1441,8 +1502,6 @@ function Start-UlanziFirstRunConfiguration {
         $script:firstRunOutputTask = $null
         $script:firstRunErrorTask = $null
         $script:configurationDialogOpen = $false
-        $script:configurationState = $script:setupStateBeforeWizard.State
-        $script:configurationMessage = $script:setupStateBeforeWizard.Message
         Show-TrayBalloon -Text (Get-UlanziText -Key 'Nao foi possivel abrir o assistente. Tente novamente pelo painel.') -Icon ([Windows.Forms.ToolTipIcon]::Error)
         return $false
     }
@@ -1468,12 +1527,8 @@ function Update-UlanziFirstRunConfiguration {
     }
     if ($exitCode -eq 10) {
         [void](Start-UlanziConfigurationCheck -Reason "first-run")
-    } else {
-        $script:configurationState = $script:setupStateBeforeWizard.State
-        $script:configurationMessage = $script:setupStateBeforeWizard.Message
-        if ($exitCode -ne 0) {
-            Show-TrayBalloon -Text (Get-UlanziText -Key 'A configuracao informada e invalida; os arquivos anteriores foram preservados.') -Icon ([Windows.Forms.ToolTipIcon]::Error)
-        }
+    } elseif ($exitCode -ne 0) {
+        Show-TrayBalloon -Text (Get-UlanziText -Key 'A configuracao informada e invalida; os arquivos anteriores foram preservados.') -Icon ([Windows.Forms.ToolTipIcon]::Error)
     }
     if ($null -ne $script:controlPanelController) {
         try { & $script:controlPanelController.Refresh } catch { }
@@ -2054,24 +2109,7 @@ $maintenanceItem.add_Click({
             return
         }
         if ($result.ConfigurationRestored -eq $true) {
-            Update-ConfigurationDependentValues
-            $script:pollInterval = Get-EnvValue -Name "POLL_INTERVAL_SECONDS" -DefaultValue "60"
-            $script:nightscoutUrl = Get-EnvValue -Name "NIGHTSCOUT_URL" -DefaultValue ""
-            if ([string]::IsNullOrWhiteSpace([string]$script:nightscoutUrl)) {
-                $openNightscoutItem.Text = (Get-UlanziText -Key 'Nightscout nao configurado')
-                $openNightscoutItem.Enabled = $false
-            } else {
-                $openNightscoutItem.Text = (Get-UlanziText -Key 'Abrir Nightscout')
-                $openNightscoutItem.Enabled = $true
-            }
-            Update-TrayPreferences
-            $intervalItem.Text = (Get-UlanziText -Key 'Atualizacao: a cada {0} segundos' -Arguments @(($script:pollInterval)))
-            $restartRequested = Request-BridgeRestart `
-                -Reason "restoration" `
-                -ConfirmConfigurationLoad $true
-            if ($restartRequested) {
-                Show-TrayBalloon -Text (Get-UlanziText -Key 'Configuracao anterior restaurada. O reinicio foi solicitado e sera confirmado pelo novo status.') -Icon ([Windows.Forms.ToolTipIcon]::Info)
-            }
+            [void](Start-UlanziConfigurationCheck -Reason "restoration")
         }
     } catch {
         Show-TrayBalloon -Text (Get-UlanziText -Key 'Nao foi possivel abrir ou usar a manutencao: {0}' -Arguments @(($($_.Exception.Message)))) -Icon ([Windows.Forms.ToolTipIcon]::Error)
@@ -2166,10 +2204,12 @@ $timer.add_Tick({
         $restartItem.Enabled = $false
         $firstRunItem.Visible = $true
         $firstRunItem.Enabled = ($script:configurationState -eq "required" -and -not $script:configurationDialogOpen)
-        $firstRunItem.Text = if ($script:configurationState -eq "configuring") { (Get-UlanziText -Key 'Assistente de configuracao aberto') } else { (Get-UlanziText -Key 'Configurar agora...') }
+        $maintenanceItem.Enabled = ($script:configurationState -eq "required" -and -not $script:maintenanceDialogOpen -and -not $script:configurationDialogOpen -and -not $script:volumeDialogOpen -and -not $script:diagnosticsDialogOpen)
+        $setupState = Get-UlanziSetupState
+        $firstRunItem.Text = if ($setupState.State -eq "configuring") { (Get-UlanziText -Key 'Assistente de configuracao aberto') } else { (Get-UlanziText -Key 'Configurar agora...') }
         Set-GlucoseDisplay -Text "CONFIG" -Color "#F4B942"
         $glucoseItem.Text = (Get-UlanziText -Key 'Glicemia: aguardando configuracao')
-        $setupStatus = switch ([string]$script:configurationState) {
+        $setupStatus = switch ([string]$setupState.State) {
             "checking" { (Get-UlanziText -Key 'verificando configuracao') }
             "configuring" { (Get-UlanziText -Key 'assistente de configuracao aberto') }
             default { (Get-UlanziText -Key 'configuracao necessaria') }

@@ -2,6 +2,44 @@ import { tr } from "./i18n.mjs";
 import { BridgeError, HttpError } from "./errors.mjs";
 import { fetchJson, fetchOk, fetchResponse } from "./http.mjs";
 import { awtrixDiscoveryTarget, discoverAwtrixHost } from "./awtrix-discovery.mjs";
+import { isGlucoseDisplayState } from "./reading.mjs";
+
+// A scrolling number could outlast its prefix on the 32x8 matrix. Keep the
+// demo label visible without ever showing an unmarked synthetic value.
+const DEMO_DISPLAY = { text: "DEMO", color: "#60A5FA" };
+// Compact glyphs reserve the left 17 columns for DEMO, even for 33.3 mmol/L.
+const DEMO_GLYPHS = {
+  D: ["110", "101", "101", "101", "110"],
+  E: ["111", "100", "110", "100", "111"],
+  M: ["10001", "11011", "10101", "10001", "10001"],
+  O: ["111", "101", "101", "101", "111"],
+  0: ["111", "101", "101", "101", "111"],
+  1: ["010", "110", "010", "010", "111"],
+  2: ["111", "001", "111", "100", "111"],
+  3: ["111", "001", "111", "001", "111"],
+  4: ["101", "101", "111", "001", "001"],
+  5: ["111", "100", "111", "001", "111"],
+  6: ["111", "100", "111", "101", "111"],
+  7: ["111", "001", "010", "010", "010"],
+  8: ["111", "101", "111", "101", "111"],
+  9: ["111", "101", "111", "001", "111"],
+  ".": ["0", "0", "0", "0", "1"],
+};
+
+function demoPixels(text, originX, color) {
+  const pixels = ["pixels", color];
+  let cursor = originX;
+  for (const character of text) {
+    const glyph = DEMO_GLYPHS[character];
+    for (let y = 0; y < glyph.length; y++) {
+      for (let x = 0; x < glyph[y].length; x++) {
+        if (glyph[y][x] === "1") pixels.push(cursor + x, y + 1);
+      }
+    }
+    cursor += glyph[0].length + 1;
+  }
+  return pixels;
+}
 
 function integerSeconds(milliseconds) {
   return Math.max(1, Math.ceil(milliseconds / 1000));
@@ -177,10 +215,21 @@ export function ngPayload(state, config) {
     lifetimeMs: Math.max(1_000, Math.ceil(state.lifetimeMs)),
     lifetimeExpiry: "remove",
   };
-  if (state.kind === "unavailable" || state.kind === "replace-sensor") {
+  const demo = config.source === "mock";
+  if (demo && isGlucoseDisplayState(state)) {
     return {
-      text: state.text,
-      textColor: state.textColor,
+      ...common,
+      text: "",
+      draw: [
+        demoPixels(DEMO_DISPLAY.text, 0, DEMO_DISPLAY.color),
+        demoPixels(state.text.split(" ")[0], 19, state.textColor),
+      ],
+    };
+  }
+  if (demo || state.kind === "unavailable" || state.kind === "replace-sensor") {
+    return {
+      text: demo ? DEMO_DISPLAY.text : state.text,
+      textColor: demo ? DEMO_DISPLAY.color : state.textColor,
       textCase: "asTyped",
       font: "small",
       ...common,
@@ -197,9 +246,10 @@ export function ngPayload(state, config) {
 }
 
 export function awtrix3Payload(state, config) {
+  const demo = config.source === "mock";
   return {
-    text: state.text,
-    color: state.textColor,
+    text: demo ? DEMO_DISPLAY.text : state.text,
+    color: demo ? DEMO_DISPLAY.color : state.textColor,
     textCase: 2,
     duration: config.displayDurationSeconds,
     lifetime: integerSeconds(state.lifetimeMs),

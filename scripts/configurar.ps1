@@ -343,8 +343,12 @@ if ($useGraphicalWizard) {
     $highThreshold = Read-WithDefault -Prompt (Get-UlanziText -Key 'Acima de qual valor usar a cor de glicemia alta (mg/dL)') -Default "180" -Setting "HIGH_THRESHOLD_MGDL"
     $staleMinutes = Read-WithDefault -Prompt (Get-UlanziText -Key 'Depois de quantos minutos considerar o dado antigo') -Default "15" -Setting "STALE_AFTER_MINUTES"
     $sensorLifetimeDays = Read-WithDefault -Prompt (Get-UlanziText -Key 'Estimativa de duracao em dias (0 desativa; ponto decimal, ex. 10.5)') -Default ($initialSensorLifetimeDays.ToString([Globalization.CultureInfo]::InvariantCulture))
+    if ($source -eq "mock" -or $env:GLUCOSE_SOURCE -eq "mock") {
+        Write-Host (Get-UlanziText -Key 'Demo.AlarmPreferences')
+    } else {
+        Write-Host (Get-UlanziText -Key 'As regras sonoras a seguir ficam pre-selecionadas, mas so terao efeito depois de ativar o alarme geral.')
+    }
     $alarmEnabled = Read-YesNoBoolean -Prompt (Get-UlanziText -Key 'Ativar alarmes sonoros (sim/nao)') -Default "nao" -Setting "GLUCOSE_ALARM_ENABLED"
-    Write-Host (Get-UlanziText -Key 'As regras sonoras a seguir ficam pre-selecionadas, mas so terao efeito depois de ativar o alarme geral.')
     $upSlightThreshold = Read-WithDefault -Prompt (Get-UlanziText -Key 'Acima de qual valor alertar seta diagonal para cima (mg/dL)') -Default "140" -Setting "GLUCOSE_ALARM_UP_SLIGHT_THRESHOLD_MGDL"
     $downThreshold = Read-WithDefault -Prompt (Get-UlanziText -Key 'Abaixo de qual valor alertar seta para baixo ou diagonal para baixo (mg/dL)') -Default "90" -Setting "GLUCOSE_ALARM_DOWN_THRESHOLD_MGDL"
     $doubleUpEnabled = Read-YesNoBoolean -Prompt (Get-UlanziText -Key 'Alertar seta dupla para cima (sim/nao)') -Default "sim" -Setting "GLUCOSE_ALARM_DOUBLE_UP_ENABLED"

@@ -68,7 +68,7 @@ test("recuperacao automatica revalida os arquivos de forma assincrona", () => {
     "Start-UlanziFirstRunConfiguration",
   );
 
-  assert.match(beginCheck, /ValidateSet\("startup", "first-run", "recovery"\)/);
+  assert.match(beginCheck, /ValidateSet\("startup", "first-run", "recovery", "restoration"\)/);
   assert.match(beginCheck, /Start-UlanziConfigEditorOperation/);
   assert.doesNotMatch(beginCheck, /WaitForExit|Start-Sleep/);
   assert.match(completeCheck, /"recovery" \{ "recovery" \}/);
@@ -135,8 +135,8 @@ foreach ($previous in @('required', 'ready')) {
         $script:firstRunProcess = [pscustomobject]@{ HasExited = $false; ExitCode = $exitCode }
         $script:firstRunProcess | Add-Member ScriptMethod Dispose { $script:disposeCount++ }
         $script:firstRunProcess | Add-Member ScriptMethod WaitForExit { }
-        $script:setupStateBeforeWizard = [pscustomobject]@{ State = $previous; Message = 'original' }
-        $script:configurationState = 'configuring'
+        $script:configurationState = $previous
+        $script:configurationMessage = 'original'
         $script:configurationDialogOpen = $true
         $script:firstRunOutputTask = $null
         $script:firstRunErrorTask = $null

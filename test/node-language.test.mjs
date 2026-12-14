@@ -96,6 +96,9 @@ test("CLI mock run has English output by default in a clean directory", async ()
       env: environment,
     });
     assert.match(stdout, /state:/);
+    assert.match(stdout, /mode: 'DEMO'/);
+    assert.match(stdout, /simulatedReading:/);
+    assert.match(stdout, /trend:/);
     assert.match(stdout + stderr, /valid reading received from the source/);
     assert.doesNotMatch(stdout + stderr, /leitura valida|estado:/);
   } finally {

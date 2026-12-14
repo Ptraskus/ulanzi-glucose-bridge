@@ -120,6 +120,8 @@ The dashboard groups settings into the areas below. Enter credentials only in th
 
 Use **Save and apply** to validate and persist changes. The app keeps the three most recent valid configurations for recovery. To change credentials or source addresses, rerun setup from Connections.
 
+Opening setup on a working installation leaves the current connection and its Windows notifications running until you save. If the app starts with an invalid configuration, use **Support → Updates and recovery** to restore a valid copy. The app checks the restored settings and starts the bridge without needing to be reopened.
+
 ### Language and glucose units
 
 English is the default for new installations. Select **English** or **Português (Brasil)** during setup, or use the **Language / Idioma** button at the bottom of the dashboard to open display settings. Existing explicit language preferences are preserved.
@@ -147,7 +149,7 @@ The complete configuration reference is [.env.example](.env.example). For normal
 | --- | --- | --- |
 | `nightscout` | Latest reading from your Nightscout instance. | Read access token or `API_SECRET`; the API secret is hashed before use in the header. |
 | `json` | Authorized endpoint with the response format below. | Optional token. |
-| `mock` | Simulated reading for testing. | None. |
+| `mock` | Display test only. AWTRIX NG shows a fixed **DEMO** label beside the sample; AWTRIX 3 shows **DEMO** instead of a number. | None. |
 
 Use the final HTTPS source URL without credentials in the URL. Plain HTTP sources are allowed only on the local computer (loopback). Source requests do not follow redirects, to avoid forwarding authentication to another destination. The TC001 uses local HTTP; see [AWTRIX network security](GUIA-SEGURANCA-AWTRIX.md).
 
@@ -166,6 +168,8 @@ Use the actual reading time; this example's timestamp will be stale if copied un
 An unavailable or stale reading shows **NO DATA** (**SEM DADO** in Portuguese). If sensor-expiry estimation is enabled, a recorded Nightscout `Sensor Start` or `Sensor Change` event and your configured duration can produce a **CHANGE** (**TROCAR**) status. This is an estimate, not a sensor-reported end-of-life status. Without the event the app cannot infer expiry; ordinary glucose display still works. When the estimate is disabled, the bridge does not query sensor events. A still-valid low or high reading retains priority until it becomes stale. The sensor-change state does not trigger the no-data sound.
 
 Automatic alerts are optional. Their visual thresholds and audible thresholds are independent. Sound profiles change beep patterns and repetition, not calibrated loudness. Hysteresis and rearming delays reduce repeated alerts near thresholds. The `double-down` arrow is displayed but currently has no dedicated sound rule. Test the clock's actual behavior before relying on notifications.
+
+Demo mode labels simulated readings on Windows and never triggers automatic glucose alerts on the clock or PC. You can still run the manual sound test. Switching back to a real source uses your saved alert settings.
 
 ## Privacy and updates
 

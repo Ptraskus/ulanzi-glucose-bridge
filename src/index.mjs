@@ -90,6 +90,12 @@ function isoTimestamp(value) {
 
 function dryRunOutput(state, config) {
   return {
+    ...(config.source === "mock" ? {
+      mode: "DEMO",
+      simulatedReading: state.text,
+      displayUnits: state.displayUnits,
+      trend: state.trend ?? null,
+    } : {}),
     state: state.kind,
     age: ageLabel(state.ageMs),
     awtrixNg: ngPayload(state, config),
@@ -683,10 +689,11 @@ export async function run(argv = process.argv.slice(2)) {
   const health = createRuntimeHealth({
     instanceId,
     startedAt: new Date(),
+    sourceMode: config.source,
     alarmEnabled: config.alarm.enabled,
   });
   const alarmTracker =
-    config.alarm.enabled && !config.dryRun
+    health.sound.enabled && !config.dryRun
       ? new GlucoseAlarmTracker(trackerConfig(config))
       : null;
   let restoredAlarmState = false;

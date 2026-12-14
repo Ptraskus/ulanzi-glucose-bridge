@@ -269,7 +269,8 @@ function New-UlanziControlPanel {
     )
 
     $form = [Windows.Forms.Form]::new()
-    $form.Text = (Get-UlanziText -Key 'Painel do Ulanzi Glucose')
+    $panelTitle = Get-UlanziText -Key 'Painel do Ulanzi Glucose'
+    $form.Text = $panelTitle
     $form.ClientSize = [Drawing.Size]::new(960, 680)
     $form.MinimumSize = [Drawing.Size]::new(940, 620)
     $form.StartPosition = [Windows.Forms.FormStartPosition]::CenterScreen
@@ -302,6 +303,8 @@ function New-UlanziControlPanel {
         NextThemeCheckAt = [DateTime]::MinValue
         LiveUpdatesSuspended = $false
         LastStatus = $null
+        Simulated = $false
+        ConfiguredAlarmSummary = ""
         BeginBusy = $null
         EndBusy = $null
         RefreshPalette = $null
@@ -746,14 +749,16 @@ function New-UlanziControlPanel {
         }
         $sensorEstimate = if ([decimal]$values.SENSOR_LIFETIME_DAYS -eq 0) { (Get-UlanziText -Key 'Estimativa do sensor desativada') } else { (Get-UlanziText -Key 'Estimativa do sensor: {0} dias' -Arguments @($values.SENSOR_LIFETIME_DAYS)) }
         $newDisplaySummary = (Get-UlanziText -Key 'Faixa visual: {0} a {1} mg/dL. {2}. SEM DADO depois de {3} min; consulta a cada {4} s.' -Arguments @($values.LOW_THRESHOLD_MGDL, $values.HIGH_THRESHOLD_MGDL, $sensorEstimate, $values.STALE_AFTER_MINUTES, $values.POLL_INTERVAL_SECONDS))
-        if ($alarmSummary.Text -cne $newAlarmSummary) { $alarmSummary.Text = $newAlarmSummary }
+        $state.ConfiguredAlarmSummary = $newAlarmSummary
+        if (-not $state.Simulated -and $alarmSummary.Text -cne $newAlarmSummary) { $alarmSummary.Text = $newAlarmSummary }
         if ($displaySummary.Text -cne $newDisplaySummary) { $displaySummary.Text = $newDisplaySummary }
     }).GetNewClosure()
 
     $showConfigurationError = ({
         $alarmError = (Get-UlanziText -Key 'Os ajustes nao puderam ser lidos. Abra Suporte para diagnosticar ou recuperar uma configuracao anterior.')
         $displayError = (Get-UlanziText -Key 'A configuracao de tela e sensor nao esta disponivel neste momento.')
-        if ($alarmSummary.Text -cne $alarmError) { $alarmSummary.Text = $alarmError }
+        $state.ConfiguredAlarmSummary = $alarmError
+        if (-not $state.Simulated -and $alarmSummary.Text -cne $alarmError) { $alarmSummary.Text = $alarmError }
         if ($displaySummary.Text -cne $displayError) { $displaySummary.Text = $displayError }
     }).GetNewClosure()
 
@@ -831,6 +836,8 @@ function New-UlanziControlPanel {
             $setupSnapshot = & $readSetupState
             $state.SetupState = [string]$setupSnapshot.State
             if ($state.SetupState -cne "ready") {
+                $form.Text = $panelTitle
+                $state.Simulated = $false
                 $setupPanel.Visible = $true
                 $cards.Visible = $false
                 $setupMessage.Text = if ([string]::IsNullOrWhiteSpace([string]$setupSnapshot.Message)) {
@@ -890,6 +897,13 @@ function New-UlanziControlPanel {
             $state.RuntimeBusyMessage = ""
             $runtimeStatus = & $ReadStatus
             $state.LastStatus = $runtimeStatus
+            $source = Get-UlanziPanelProperty -Object $runtimeStatus -Name "source"
+            $simulated = (Get-UlanziPanelProperty -Object $source -Name "simulated" -DefaultValue $false) -eq $true
+            if ($simulated -ne $state.Simulated) {
+                $state.Simulated = $simulated
+                $form.Text = if ($simulated) { "DEMO | $panelTitle" } else { $panelTitle }
+                $alarmSummary.Text = if ($simulated) { Get-UlanziText -Key 'Demo.AutomaticAlarmsOff' } else { $state.ConfiguredAlarmSummary }
+            }
             $health = & $BridgeHealth $runtimeStatus
             $responsive = ((Get-UlanziPanelProperty -Object $health -Name "Responsive" -DefaultValue $false) -eq $true)
             $healthText = [string](Get-UlanziPanelProperty -Object $health -Name "Text" -DefaultValue (Get-UlanziText -Key 'aplicativo sem resposta'))
@@ -970,11 +984,18 @@ function New-UlanziControlPanel {
             $readingValue = if ($kind -eq "replace-sensor") { (Get-UlanziText -Key 'TROCAR') } elseif ($kind -eq "unavailable") { (Get-UlanziText -Key 'SEM DADO') } else { [string](Get-UlanziPanelProperty -Object $runtimeStatus -Name "text" -DefaultValue (Get-UlanziText -Key 'Leitura atual')) }
             $readingLevel = if ($kind -eq "replace-sensor" -or $kind -eq "unavailable") { "error" } else { "ok" }
             $readingUnits = if ([string](Get-UlanziPanelProperty -Object $runtimeStatus -Name "displayUnits" -DefaultValue "mgdl") -eq "mmol") { "mmol/L" } else { "mg/dL" }
-            if ($kind -notin @("replace-sensor", "unavailable")) { $readingValue = "$readingValue $readingUnits" }
+            if ($kind -notin @("replace-sensor", "unavailable")) {
+                if ($simulated) { $readingValue = ($readingValue -split ' ')[0] }
+                $readingValue = "$readingValue $readingUnits"
+            }
+            if ($simulated) {
+                $readingValue = "DEMO $readingValue"
+                $readingLevel = "warning"
+            }
             & $state.SetCard $statusCards.reading $readingValue ((Get-UlanziText -Key 'Recebida ') + (Format-UlanziPanelAge $readingTimestamp) + ".") $readingLevel
 
             $overallLabel.Text = switch ($overallState) {
-                "active" { (Get-UlanziText -Key 'Tudo funcionando') }
+                "active" { if ($simulated) { Get-UlanziText -Key 'Demo.Source' } else { Get-UlanziText -Key 'Tudo funcionando' } }
                 "action-required" { (Get-UlanziText -Key 'Acao necessaria') }
                 "unavailable" { (Get-UlanziText -Key 'Sem leitura recente') }
                 "degraded" { (Get-UlanziText -Key 'Precisa de atencao') }
@@ -982,9 +1003,12 @@ function New-UlanziControlPanel {
             }
             $overallLevel = if ($overallState -eq "active") { "ok" } elseif ($overallState -eq "starting") { "warning" } else { "error" }
             $overallLabel.Tag = switch ($overallLevel) { "ok" { "Success" }; "error" { "Error" }; default { "Warning" } }
+            if ($simulated) {
+                $overallLabel.Text = "DEMO | " + $overallLabel.Text
+                if ($overallLevel -eq "ok") { $overallLabel.Tag = "Warning" }
+            }
             & $state.SetCard $statusCards.application (Get-UlanziText -Key 'Funcionando') $healthText "ok"
 
-            $source = Get-UlanziPanelProperty -Object $runtimeStatus -Name "source"
             $sourceState = [string](Get-UlanziPanelProperty -Object $source -Name "state" -DefaultValue "waiting")
             $sourceValue = switch ($sourceState) { "connected" { (Get-UlanziText -Key 'Conectada') }; "connecting" { (Get-UlanziText -Key 'Consultando...') }; "error" { (Get-UlanziText -Key 'Falha') }; default { (Get-UlanziText -Key 'Aguardando') } }
             $sourceLevel = if ($sourceState -eq "connected") { "ok" } elseif ($sourceState -eq "error") { "error" } else { "warning" }
@@ -1000,6 +1024,7 @@ function New-UlanziControlPanel {
                 }
                 default { (Get-UlanziText -Key 'Aguardando uma consulta valida. {0}' -Arguments @(($sourceLastSuccessText))) }
             }
+            if ($simulated) { $sourceValue = Get-UlanziText -Key 'Demo.Source' }
             & $state.SetCard $statusCards.source $sourceValue $sourceDetail $sourceLevel
             & $state.SetCard $connectionSource $sourceValue $sourceDetail $sourceLevel
 
@@ -1079,8 +1104,13 @@ function New-UlanziControlPanel {
             } else {
                 $lastSoundText
             }
+            if ($simulated) {
+                $soundValue = Get-UlanziText -Key 'Desligados'
+                $soundDetail = Get-UlanziText -Key 'Demo.AutomaticAlarmsOff'
+                $soundLevel = "warning"
+            }
             & $state.SetCard $statusCards.alarms $soundValue $soundDetail $soundLevel
-            if ($soundState -eq "pending" -and $overallState -eq "active") {
+            if (-not $simulated -and $soundState -eq "pending" -and $overallState -eq "active") {
                 $overallLabel.Text = (Get-UlanziText -Key 'Som aguardando confirmacao')
                 $overallLabel.Tag = "Warning"
             }

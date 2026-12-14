@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -25,16 +25,19 @@ async function runScenario(valueMgDl, options = {}) {
     options.temporaryDirectory ?? await mkdtemp(join(tmpdir(), "ulanzi-alarm-test-"));
   const statusPath = join(temporaryDirectory, "status.json");
   const alarmStatePath = join(temporaryDirectory, "alarm-state.json");
+  const commandPath = join(temporaryDirectory, "command.json");
   const calls = [];
-  const source = options.expiredSensor ? "nightscout" : "mock";
+  const source = options.source ?? (options.expiredSensor ? "nightscout" : "json");
   const overrides = {
-    GLUCOSE_SOURCE: source,
+    GLUCOSE_SOURCE: options.configuredSource ?? source,
+    JSON_SOURCE_URL: "https://source.test/reading",
+    JSON_SOURCE_TOKEN: "",
     NIGHTSCOUT_URL: "https://nightscout.test",
     NIGHTSCOUT_TOKEN: "",
     NIGHTSCOUT_API_SECRET: "",
     SENSOR_LIFETIME_DAYS: options.expiredSensor ? "1" : "0",
     AWTRIX_HOST: "http://clock.test",
-    AWTRIX_API: "ng",
+    AWTRIX_API: options.api ?? "ng",
     AWTRIX_APP_NAME: "glicemia",
     AWTRIX_ACTIVATE_ON_UPDATE: "false",
     AWTRIX_STALE_EXPIRY: "remove",
@@ -66,15 +69,20 @@ async function runScenario(valueMgDl, options = {}) {
     GLUCOSE_ALARM_DELIVERY_RETRY_SECONDS: "30",
     MOCK_GLUCOSE_MGDL: String(valueMgDl),
     MOCK_TREND: options.trend ?? "up-slight",
-    MOCK_AGE_MINUTES: "0",
+    MOCK_AGE_MINUTES: String(options.ageMinutes ?? 0),
     LOG_LEVEL: "error",
     ULANZI_INSTANCE_ID: `test-${valueMgDl}`,
     ULANZI_STATUS_FILE: statusPath,
     ULANZI_ALARM_STATE_FILE: alarmStatePath,
+    ULANZI_COMMAND_FILE: commandPath,
+    ULANZI_STOP_FILE: "",
   };
   const previous = Object.fromEntries(Object.keys(overrides).map((key) => [key, process.env[key]]));
   Object.assign(process.env, overrides);
   globalThis.fetch = async (url, requestOptions = {}) => {
+    if (url.hostname === "source.test") {
+      return Response.json({ valueMgDl, trend: options.trend ?? "up-slight", timestamp: Date.now() });
+    }
     if (url.hostname === "nightscout.test") {
       if (url.pathname.endsWith("/treatments.json")) {
         const eventType = url.searchParams.get("find[eventType]");
@@ -91,18 +99,37 @@ async function runScenario(valueMgDl, options = {}) {
       throw new Error("Unexpected Nightscout request");
     }
     calls.push({ url: String(url), options: requestOptions });
+    if (options.testSound && url.pathname === "/api/v1/audio/play") {
+      setImmediate(() => process.emit("SIGTERM"));
+    }
     return new Response("OK", { status: 200 });
   };
 
+  let stopIfTestCommandIsMissed;
   try {
-    const exitCode = await run(["--source=" + source, "--once"]);
+    const argv = options.configuredSource ? [`--source=${source}`] : [];
+    if (options.testSound) {
+      await writeFile(commandPath, JSON.stringify({
+        version: 1, command: "test-sound", requestId: "test-manual-sound",
+        targetInstanceId: overrides.ULANZI_INSTANCE_ID, createdAt: new Date().toISOString(),
+      }));
+      stopIfTestCommandIsMissed = setTimeout(() => process.emit("SIGTERM"), 5_000);
+    } else argv.push("--once");
+    const exitCode = await run(argv);
+    let alarmState = null;
+    try {
+      alarmState = JSON.parse(await readFile(alarmStatePath, "utf8"));
+    } catch (error) {
+      if (error.code !== "ENOENT") throw error;
+    }
     return {
       exitCode,
       calls,
       status: JSON.parse(await readFile(statusPath, "utf8")),
-      alarmState: JSON.parse(await readFile(alarmStatePath, "utf8")),
+      alarmState,
     };
   } finally {
+    clearTimeout(stopIfTestCommandIsMissed);
     globalThis.fetch = originalFetch;
     for (const [key, value] of Object.entries(previous)) {
       if (value === undefined) delete process.env[key];
@@ -127,6 +154,59 @@ test("ciclo completo toca seta diagonal em 141 e confirma no status v2", async (
   assert.equal(result.status.sound.state, "confirmed");
   assert.equal(result.status.sound.lastKind, "up");
   assert.equal(result.alarmState.pending, null);
+});
+
+test("configured or CLI mock data stays marked and cannot create an automatic alarm record", async () => {
+  for (const options of [{ api: "ng", trend: "down" }, { api: "3", ageMinutes: 20, configuredSource: "json" }]) {
+    const result = await runScenario(40, { ...options, source: "mock" });
+    assert.equal(result.exitCode, 0);
+    assert.equal(result.status.source.mode, "mock");
+    assert.equal(result.status.source.simulated, true);
+    assert.equal(result.status.sound.enabled, false);
+    assert.equal(result.status.sound.pendingKind, null);
+    assert.equal(result.alarmState, null);
+    assert.equal(result.calls.length, 1, "only a display write is allowed");
+    const payload = JSON.parse(result.calls[0].options.body);
+    if (options.api === "3") {
+      assert.equal(result.status.kind, "unavailable");
+      assert.equal(payload.text, "DEMO");
+    } else {
+      assert.equal(result.status.kind, "low");
+      assert.equal(result.status.text, "40 v");
+      assert.equal(payload.draw.length, 2);
+    }
+  }
+});
+
+test("switching real to demo and back does not touch the real alarm history or suppress a new real episode", async () => {
+  const temporaryDirectory = await mkdtemp(join(tmpdir(), "ulanzi-demo-switch-"));
+  const statePath = join(temporaryDirectory, "alarm-state.json");
+  try {
+    const real = await runScenario(70, { temporaryDirectory, trend: "flat" });
+    assert.equal(real.status.source.mode, "json");
+    assert.equal(real.status.source.simulated, false);
+    assert.equal(real.status.sound.lastKind, null);
+    const original = await readFile(statePath, "utf8");
+    const demo = await runScenario(200, { temporaryDirectory, source: "mock", trend: "flat" });
+    assert.equal(demo.status.sound.lastKind, null);
+    assert.equal(demo.status.sound.pendingKind, null);
+    assert.equal(await readFile(statePath, "utf8"), original);
+    const nextReal = await runScenario(200, { temporaryDirectory, trend: "flat", configuredSource: "mock" });
+    assert.equal(nextReal.status.source.simulated, false);
+    assert.equal(nextReal.status.sound.lastKind, "high");
+    assert.ok(nextReal.calls.some(({ url }) => url.endsWith("/api/v1/audio/play")));
+  } finally {
+    await rm(temporaryDirectory, { recursive: true, force: true });
+  }
+});
+
+test("a user-requested sound test remains available while automatic demo alarms are disabled", async () => {
+  const result = await runScenario(200, { source: "mock", testSound: true });
+  assert.equal(result.status.sound.enabled, false);
+  assert.equal(result.status.sound.lastOrigin, "test");
+  assert.equal(result.status.sound.lastTestState, "confirmed");
+  assert.equal(result.calls.filter(({ url }) => url.endsWith("/api/v1/audio/play")).length, 1);
+  assert.equal(result.alarmState, null);
 });
 
 test("ciclo completo nao toca seta diagonal exatamente em 140", async () => {

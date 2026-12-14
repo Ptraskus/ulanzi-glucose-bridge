@@ -86,7 +86,7 @@ test("handlers de usuario apenas solicitam o reinicio", () => {
   const manual = sourceBetween("$restartItem.add_Click({", "$toggleWidgetItem.add_Click({");
 
   assert.match(configuration, /Request-BridgeRestart[\s\S]*-Reason "configuration"/);
-  assert.match(maintenance, /Request-BridgeRestart[\s\S]*-Reason "restoration"/);
+  assert.match(maintenance, /Start-UlanziConfigurationCheck -Reason "restoration"/);
   assert.match(manual, /Request-BridgeRestart -Reason "manual"/);
   for (const handler of [configuration, manual]) {
     assert.doesNotMatch(handler, /\bStart-Bridge\b|\bStop-Bridge\b|Start-Sleep|WaitForExit/);

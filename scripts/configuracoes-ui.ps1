@@ -1432,7 +1432,13 @@ function Show-UlanziConfigurationDialog {
         $alarmsTable = New-UlanziSettingsTable
         $alarmsTab.Controls.Add($alarmsTable)
         Add-UlanziSection -Table $alarmsTable -Text (Get-UlanziText -Key 'Geral')
-        $alarmEnabledControl = Add-UlanziBooleanSetting -Table $alarmsTable -Title (Get-UlanziText -Key 'Ativar alertas sonoros de glicemia') -Description (Get-UlanziText -Key 'Liga os alertas desta aplicacao; o som geral do TC001 e controlado separadamente no painel.') -Checked ([bool]$values.GLUCOSE_ALARM_ENABLED)
+        $effectiveSource = if ($env:GLUCOSE_SOURCE) { $env:GLUCOSE_SOURCE } else { $state.source }
+        $alarmDescription = if ($effectiveSource -eq "mock") {
+            Get-UlanziText -Key 'Demo.AlarmPreferences'
+        } else {
+            Get-UlanziText -Key 'Liga os alertas desta aplicacao; o som geral do TC001 e controlado separadamente no painel.'
+        }
+        $alarmEnabledControl = Add-UlanziBooleanSetting -Table $alarmsTable -Title (Get-UlanziText -Key 'Ativar alertas sonoros de glicemia') -Description $alarmDescription -Checked ([bool]$values.GLUCOSE_ALARM_ENABLED)
         Add-UlanziSection -Table $alarmsTable -Text (Get-UlanziText -Key 'Valores de glicemia que disparam som (sempre em mg/dL)')
         $alarmLowControl = Add-UlanziNumberSetting -Table $alarmsTable -Title (Get-UlanziText -Key 'Tocar quando estiver abaixo de') -Description (Get-UlanziText -Key 'Limite pessoal para o alerta sonoro de glicemia baixa.') -Minimum 20 -Maximum 300 -Value ([decimal]$values.GLUCOSE_ALARM_LOW_THRESHOLD_MGDL) -Unit "mg/dL" -DecimalPlaces 1
         $alarmHighControl = Add-UlanziNumberSetting -Table $alarmsTable -Title (Get-UlanziText -Key 'Tocar quando estiver acima de') -Description (Get-UlanziText -Key 'Limite pessoal para o alerta sonoro de glicemia alta.') -Minimum 40 -Maximum 600 -Value ([decimal]$values.GLUCOSE_ALARM_HIGH_THRESHOLD_MGDL) -Unit "mg/dL" -DecimalPlaces 1

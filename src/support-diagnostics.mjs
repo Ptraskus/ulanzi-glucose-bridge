@@ -98,6 +98,10 @@ export function sanitizeStatusForSupport(status) {
     return result;
   };
   const reading = safeRead(status, "reading") ?? {};
+  const runtimeSource = safeRead(status, "source");
+  const source = statusPart(runtimeSource, ["state", "consecutiveFailures", "lastError"]);
+  const simulated = safeRead(runtimeSource, "simulated");
+  if (typeof simulated === "boolean") source.simulated = simulated;
   return {
     version: safeRead(status, "version") ?? null,
     healthStatus: sanitizeDiagnosticValue(safeRead(status, "healthStatus"), { includeGlucose: false }),
@@ -105,7 +109,7 @@ export function sanitizeStatusForSupport(status) {
       statusAvailable: true,
       cycleScheduled: Boolean(safeRead(safeRead(status, "bridge"), "nextCycleAt")),
     },
-    source: statusPart(safeRead(status, "source"), ["state", "consecutiveFailures", "lastError"]),
+    source,
     clock: statusPart(safeRead(status, "clock"), ["state", "offsetSeconds", "message"]),
     reading: {
       present: Boolean(safeRead(reading, "timestamp") ?? safeRead(status, "readingTimestamp")),

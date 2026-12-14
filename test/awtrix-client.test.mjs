@@ -85,6 +85,40 @@ test("TROCAR usa texto simples nas duas versoes do AWTRIX", () => {
   assert.equal(legacy.text, "TROCAR");
 });
 
+test("the NG demo draws a fixed DEMO label next to the value; legacy never scrolls an unmarked number", () => {
+  const demo = { ...config, source: "mock" };
+  for (const text of ["20 -", "112 ^", "600 vv", "1.1 ?", "33.3 /"]) {
+    const sample = { ...state, text };
+    const ng = ngPayload(sample, demo);
+    const [label, digits] = ng.draw;
+    assert.equal(ng.text, "");
+    const raster = Array.from({ length: 5 }, () => Array(17).fill("."));
+    for (let p = 2; p < label.length; p += 2) {
+      const [x, y] = label.slice(p, p + 2);
+      assert.ok(x >= 0 && x <= 16 && y >= 1 && y <= 5);
+      raster[y - 1][x] = "#";
+    }
+    assert.deepEqual(raster.map((row) => row.join("")), [
+      "##..###.#...#.###",
+      "#.#.#...##.##.#.#",
+      "#.#.##..#.#.#.#.#",
+      "#.#.#...#...#.#.#",
+      "##..###.#...#.###",
+    ]);
+    assert.ok(digits.length > 2);
+    for (let p = 2; p < digits.length; p += 2) {
+      assert.ok(digits[p] >= 19 && digits[p] < 32);
+      assert.ok(digits[p + 1] >= 0 && digits[p + 1] < 8);
+    }
+    assert.equal(awtrix3Payload(sample, demo).text, "DEMO");
+    assert.equal(awtrix3Payload(sample, config).text, text);
+  }
+  const noData = { kind: "unavailable", text: "NO DATA", lifetimeMs: 60_000 };
+  assert.equal(ngPayload(noData, demo).text, "DEMO");
+  assert.equal(ngPayload(noData, demo).draw, undefined);
+  assert.equal(awtrix3Payload(noData, demo).text, "DEMO");
+});
+
 test("fonte fixa aproxima a seta sem colar nos tres digitos", () => {
   const commands = glucoseDrawCommands("174", "flat", "#00D26A");
   const digitPixels = commands[0].slice(2);
